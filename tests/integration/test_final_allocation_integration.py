@@ -84,7 +84,16 @@ def test_final_allocation_is_signed_and_durable_for_walletless_shadow(tmp_path):
     runner = FinalAllocationRunner(tmp_path / "state", public, policy_hash="b" * 64)
     accepted = runner.process(raw, now_ms=2 * HOUR_MS + 1)
     assert accepted == body
+    status = tmp_path / "state" / "status.json"
+    runner.unavailable("light_feed_fetch")
+    assert json.loads(status.read_text())["status"] == "unavailable"
     assert runner.process(raw, now_ms=2 * HOUR_MS + 1) == body
+    assert json.loads(status.read_text()) == {
+        "schema": "attelier/light-status/v1",
+        "status": "ready",
+        "sequence": body["sequence"],
+        "digest": digest(body),
+    }
     from forge.inference.final_allocation import onchain_weights
 
     assert onchain_weights(accepted) == {0: 65535, 7: 3737}

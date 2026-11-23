@@ -18,7 +18,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from forge.inference.light import _atomic_write, _raw_public_key, _strict_json, _verify_ed25519
+from forge.inference.light import (
+    STATUS_SCHEMA,
+    _atomic_write,
+    _raw_public_key,
+    _strict_json,
+    _verify_ed25519,
+)
 from forge.inference.prelaunch import GENESIS, HOUR_MS, canonical, digest
 
 SCHEMA = "attelier/final-allocation-feed/v1"
@@ -301,18 +307,26 @@ class FinalAllocationRunner:
                         body["sequence"] == latest[0] and feed_digest != latest[1]
                     ):
                         raise FinalAllocationError("final_allocation_replay_or_rollback")
-                    if body["sequence"] == latest[0]:
-                        connection.execute("COMMIT")
-                        return json.loads(latest[2])
-                    prior = json.loads(latest[2])
-                    if body["window"]["startMs"] < prior["window"]["endMs"]:
-                        raise FinalAllocationError("final_allocation_window_overlap")
-                connection.execute(
-                    "INSERT INTO final_allocation(sequence,digest,raw,body) VALUES (?,?,?,?)",
-                    (body["sequence"], feed_digest, raw, canonical(body)),
-                )
+                    if body["sequence"] > latest[0]:
+                        prior = json.loads(latest[2])
+                        if body["window"]["startMs"] < prior["window"]["endMs"]:
+                            raise FinalAllocationError("final_allocation_window_overlap")
+                if latest is None or body["sequence"] != latest[0]:
+                    connection.execute(
+                        "INSERT INTO final_allocation(sequence,digest,raw,body) VALUES (?,?,?,?)",
+                        (body["sequence"], feed_digest, raw, canonical(body)),
+                    )
                 connection.execute("COMMIT")
             _atomic_write(self.state_dir / "latest-final-allocation.json", body)
+            _atomic_write(
+                self.state_dir / "status.json",
+                {
+                    "schema": STATUS_SCHEMA,
+                    "status": "ready",
+                    "sequence": body["sequence"],
+                    "digest": feed_digest,
+                },
+            )
             return body
         except FinalAllocationError:
             raise
@@ -324,5 +338,5 @@ class FinalAllocationRunner:
         with contextlib.suppress(FinalAllocationError, OSError, ValueError):
             _atomic_write(
                 self.state_dir / "status.json",
-                {"schema": "attelier/light-status/v1", "status": "unavailable", "reason": reason},
+                {"schema": STATUS_SCHEMA, "status": "unavailable", "reason": reason},
             )
