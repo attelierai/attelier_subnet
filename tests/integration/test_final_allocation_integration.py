@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -192,3 +193,37 @@ def test_final_allocation_rejects_tamper_replay_and_primary_mismatch(tmp_path):
     )
     with pytest.raises(FinalAllocationError, match="final_allocation_weights"):
         verify_final_allocation(canonical(duplicate_hotkey), public, now_ms=2 * HOUR_MS + 1)
+
+
+def test_walletless_cli_waits_for_fresh_feed_without_legacy_continuity(tmp_path, monkeypatch):
+    from forge.inference import light
+
+    _, public, _, _ = _signed(tmp_path / "fixture")
+    pub = tmp_path / "gateway.pub"
+    pub.write_text(public)
+    state = tmp_path / "state"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "validator",
+            "--dry-run",
+            "--once",
+            "--state-dir",
+            str(state),
+            "--final-allocation-url",
+            "https://example.invalid/v1/subnet/126/final-allocation/latest",
+            "--final-allocation-public-key-file",
+            str(pub),
+        ],
+    )
+
+    def missing(*args, **kwargs):
+        raise light.LightError("light_feed_fetch")
+
+    monkeypatch.setattr(light, "fetch_feed", missing)
+    with pytest.raises(SystemExit) as exit_status:
+        light.main()
+    assert exit_status.value.code == 1
+    assert json.loads((state / "status.json").read_text())["reason"] == "light_feed_fetch"
+    assert not (state / "live-dry-run.json").exists()

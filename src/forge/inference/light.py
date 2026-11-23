@@ -741,7 +741,7 @@ def main() -> None:
                     return
                 time.sleep(args.interval_seconds)
                 continue
-            if args.continuity_max_hours:
+            if not args.final_allocation_url and args.continuity_max_hours:
                 from forge.inference.light_continuity import clear_continuity
 
                 clear_continuity(runner, reset_selection=False)
