@@ -23,6 +23,28 @@ for publication. Use **`--dry-run`** to verify and simulate without loading a
 wallet, signing, or sending weights. Give dry-run its own `--state-dir`; the
 runner locks that directory to prevent simultaneous use by another process.
 
+### Controlled burn pause and API-miner shadow
+
+`--burn-only` is an explicit live pause. It authenticates and journals each
+normal gateway receipt, then publishes only UID 0 with the full relative
+weight. It requires the normal wallet arguments and a dedicated state directory.
+It disables continuity selection, so no historical service allocation can reach
+the chain while the pause is active. The chain identity and commit-reveal guards
+remain in force for every renewal. Its journal sequence is deterministic per
+UTC hour and uses a negative namespace disjoint from outage fallback entries,
+so a restart renews the same pause intent without colliding with a feed window.
+
+`--final-allocation-url URL --final-allocation-public-key-file PATH --dry-run`
+validates the separate signed API-miner allocation and writes its normalized
+proposal to `live-dry-run.json`. The key file is a pinned raw-base64 Ed25519
+key or public PEM. The runner rechecks the signed finalized block, genesis,
+owner and every UID identity through the archive RPC before saving it. It cannot
+load a wallet or publish. Use a dedicated state directory distinct from both
+the normal validator and burn-only process.
+The signed `allocationShares` sum to 65,535. `relativeWeights` records the
+exact max-normalized values that the installed Bittensor SDK would submit, so
+the two forms are comparable without treating shares as raw chain weights.
+
 ## What is available now
 
 The shipped CPU-only `light` runner fetches the reviewed gateway feed, verifies
