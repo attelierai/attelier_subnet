@@ -173,6 +173,11 @@ impl Coordinator {
     pub fn offer(&self, payload: Value) -> Result<Value> {
         self.post("v1/api-miners/offer", "offer", payload)
     }
+    /// Signed keepalive for long-running video jobs when dynamic offers are not
+    /// being renewed on this tick (for example static-offer or draining workers).
+    pub fn heartbeat(&self) -> Result<Value> {
+        self.post("v1/api-miners/heartbeat", "heartbeat", serde_json::json!({}))
+    }
     pub fn recover(&self, hint: &Assignment) -> Result<Value> {
         self.post(
             "v1/api-miners/recover",

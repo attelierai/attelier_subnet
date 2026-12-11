@@ -1721,4 +1721,322 @@ mod tests {
 
         server.join().unwrap();
     }
+
+    #[test]
+    fn worker_keepalive_renews_offers_and_heartbeats_during_long_video_job() {
+        use std::sync::{
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+            Arc,
+        };
+        let d = tempdir().unwrap();
+        let state_path = d.path().join("state.json");
+        let keys = Keys::fresh();
+        let now = now_ms();
+        let mut a = assignment();
+        a.job_id = "job-slow-video-1".into();
+        a.attempt_id = "att-slow-video-1".into();
+        a.miner_id = "m1".into();
+        a.worker_id = "w1".into();
+        a.session_id = "session".into();
+        a.model = "dreamina-seedance-2-5-260628".into();
+        a.grant_nonce = "nonce-slow-video-1".into();
+        a.expires_at = now + 60_000;
+        let mut envelopes = vec![encrypted(&keys, "session", &a)];
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let offers_before_complete = Arc::new(AtomicUsize::new(0));
+        let heartbeats_before_complete = Arc::new(AtomicUsize::new(0));
+        let completed = Arc::new(AtomicBool::new(false));
+        let offers_srv = offers_before_complete.clone();
+        let heartbeats_srv = heartbeats_before_complete.clone();
+        let completed_srv = completed.clone();
+        let server = thread::spawn(move || {
+            let mut fail_first_offer = true;
+            while !completed_srv.load(Ordering::SeqCst) {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = vec![0u8; 65_536];
+                let n = stream.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first = req.lines().next().unwrap_or("");
+                if first.contains("/v1/api-miners/offer") && fail_first_offer {
+                    fail_first_offer = false;
+                    let body = r#"{"error":"transient_503"}"#;
+                    write!(
+                        stream,
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                    .unwrap();
+                    continue;
+                }
+                let body = if first.contains("/v1/api-miners/claim") {
+                    if let Some(env) = envelopes.pop() {
+                        serde_json::json!({"state":"assigned","encryptedAssignment":env})
+                    } else {
+                        serde_json::json!({"state":"idle"})
+                    }
+                } else if first.contains("/v1/api-miners/offer") {
+                    if !completed_srv.load(Ordering::SeqCst) {
+                        offers_srv.fetch_add(1, Ordering::SeqCst);
+                    }
+                    serde_json::json!({"state":"offered","expiresAt":now_ms() + 300_000})
+                } else if first.contains("/v1/api-miners/heartbeat") {
+                    if !completed_srv.load(Ordering::SeqCst) {
+                        heartbeats_srv.fetch_add(1, Ordering::SeqCst);
+                    }
+                    serde_json::json!({"state":"alive"})
+                } else if first.contains("/v1/api-miners/start") {
+                    serde_json::json!({"state":"started"})
+                } else if first.contains("/v1/api-miners/complete") {
+                    completed_srv.store(true, Ordering::SeqCst);
+                    serde_json::json!({"state":"accepted"})
+                } else {
+                    serde_json::json!({"ok":true})
+                };
+                let bytes = body.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    bytes.len(),
+                    bytes
+                )
+                .unwrap();
+            }
+        });
+
+        DurableState {
+            session_id: Some("session".into()),
+            ..Default::default()
+        }
+        .save(&state_path)
+        .unwrap();
+        let coordinator = Coordinator::test_new(
+            &format!("http://{address}/"),
+            "w1".into(),
+            "m1".into(),
+            keys.clone(),
+        )
+        .unwrap();
+        struct SlowVideoProvider;
+        impl Provider for SlowVideoProvider {
+            fn submit(&self, a: &Assignment) -> Result<ProviderSubmission> {
+                Ok(ProviderSubmission {
+                    reference: format!("ref-{}", a.job_id),
+                    response: b"slow-submit".to_vec(),
+                })
+            }
+            fn collect(&self, _: &Assignment, _: &ProviderSubmission) -> Result<Vec<u8>> {
+                thread::sleep(std::time::Duration::from_millis(260));
+                Ok(b"slow-video-bytes".to_vec())
+            }
+        }
+        let worker = Worker {
+            worker_id: "w1".into(),
+            miner_id: "m1".into(),
+            keys,
+            attestation: Attestation {
+                measurement: "a".repeat(64),
+                issued_at: now - 1_000,
+                expires_at: now + 300_000,
+                status: "verified".into(),
+            },
+            state_path: state_path.clone(),
+            provider: SlowVideoProvider,
+        };
+        let ticks = AtomicUsize::new(0);
+        let claimed = worker
+            .run_concurrent_with_keepalive(
+                &coordinator,
+                1,
+                std::time::Duration::from_millis(45),
+                || {
+                    let tick = ticks.fetch_add(1, Ordering::SeqCst);
+                    if tick % 2 == 0 {
+                        coordinator
+                            .offer(serde_json::json!({
+                                "provider": "byteplus",
+                                "model": "dreamina-seedance-2-5-260628",
+                                "modality": "text-to-video",
+                                "quoteMicrousd": 90_000,
+                                "expiresAt": now_ms() + 300_000
+                            }))
+                            .map(|_| ())
+                    } else {
+                        coordinator.heartbeat().map(|_| ())
+                    }
+                },
+            )
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(claimed, 1);
+        assert!(
+            offers_before_complete.load(Ordering::SeqCst) >= 1,
+            "expected at least one successful background offer renewal despite initial transient 503"
+        );
+        assert!(
+            heartbeats_before_complete.load(Ordering::SeqCst) >= 1,
+            "expected at least one background heartbeat during long collect()"
+        );
+        let final_state = DurableState::load(&state_path).unwrap();
+        assert_eq!(
+            final_state
+                .accepted
+                .get("job-slow-video-1:att-slow-video-1")
+                .map(|row| row.state.as_str()),
+            Some("completed")
+        );
+    }
+
+    #[test]
+    fn atlascloud_catalog_parity_routes_kling3_h3_i2v_and_wan30_with_resolution_and_30s_bounds() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let origin = format!("http://{address}/");
+        let server = thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut raw = vec![0; 16384];
+                let n = s.read(&mut raw).unwrap();
+                let req = String::from_utf8_lossy(&raw[..n]);
+                let body = if req.contains("/atlascloud/upload") {
+                    assert!(req.contains("multipart/form-data; boundary="));
+                    assert!(req.contains("name=\"file\""));
+                    format!(
+                        r#"{{"code":200,"data":{{"download_url":"http://{address}/staged-ref.png"}}}}"#
+                    )
+                } else if req.contains("/atlascloud/submit") {
+                    assert!(req.contains("staged-ref.png"));
+                    r#"{"code":200,"data":{"id":"atlas-parity-1"}}"#.into()
+                } else {
+                    panic!("unexpected atlas parity request: {req}");
+                };
+                write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+        });
+
+        let atlas = DirectProvider::fixture(&origin, "atlascloud");
+        let synced_models = [
+            "kwaivgi/kling-v3.0-std/text-to-video",
+            "kwaivgi/kling-v3.0-std/image-to-video",
+            "minimax/h3-developer/image-to-video",
+            "alibaba/wan-3.0/text-to-video",
+            "alibaba/wan-3.0/image-to-video",
+        ];
+        for model in synced_models {
+            assert!(
+                DirectProvider::approved_model("atlascloud", model),
+                "expected {model} to be approved for atlascloud"
+            );
+        }
+
+        // 1. Kling v3.0 Std T2V (no resolution field allowed)
+        let mut kling3_t2v = assignment();
+        kling3_t2v.provider = "atlascloud".into();
+        kling3_t2v.model = "kwaivgi/kling-v3.0-std/text-to-video".into();
+        kling3_t2v.request = serde_json::json!({"prompt":"kling3 scene","duration":12,"aspectRatio":"9:16"});
+        kling3_t2v.request_hash = sha256(&canonical(&kling3_t2v.request).unwrap());
+        let k3_body = atlas.payload(&kling3_t2v).unwrap();
+        assert_eq!(k3_body["model"], "kwaivgi/kling-v3.0-std/text-to-video");
+        assert_eq!(k3_body["duration"], 12);
+        assert_eq!(k3_body["sound"], true);
+        assert_eq!(k3_body["aspect_ratio"], "9:16");
+        assert!(k3_body.get("resolution").is_none());
+
+        let mut kling3_bad_res = kling3_t2v.clone();
+        kling3_bad_res.request["resolution"] = serde_json::json!("720p");
+        assert!(matches!(
+            atlas.payload(&kling3_bad_res),
+            Err(Error::Protocol("provider_request_unsupported"))
+        ));
+
+        // 2. Kling v3.0 Std I2V (no aspectRatio, inline data URI)
+        let sample_input = AssignmentInput {
+            id: "frame-1".into(),
+            mime: "image/png".into(),
+            sha256: sha256(b"png-bytes"),
+            bytes_base64: B64.encode(b"png-bytes"),
+        };
+        let mut kling3_i2v = assignment();
+        kling3_i2v.provider = "atlascloud".into();
+        kling3_i2v.model = "kwaivgi/kling-v3.0-std/image-to-video".into();
+        kling3_i2v.modality = "image-to-video".into();
+        kling3_i2v.inputs = vec![sample_input.clone()];
+        kling3_i2v.request = serde_json::json!({"prompt":"animate frame","duration":5,"imageId":"frame-1"});
+        kling3_i2v.request_hash = sha256(&canonical(&kling3_i2v.request).unwrap());
+        let k3_i2v_body = atlas.payload(&kling3_i2v).unwrap();
+        assert_eq!(k3_i2v_body["sound"], true);
+        assert!(k3_i2v_body["image"].as_str().unwrap().starts_with("data:image/png;base64,"));
+
+        // 3. MiniMax H3 Developer T2V keeps 21:9/3:4 ratios; I2V accepts 480p/768p & duration 4..15 + stages uploadMedia
+        let mut h3_t2v = assignment();
+        h3_t2v.provider = "atlascloud".into();
+        h3_t2v.model = "minimax/h3-developer/text-to-video".into();
+        h3_t2v.request = serde_json::json!({"prompt":"wide film","duration":5,"aspectRatio":"21:9"});
+        assert_eq!(atlas.payload(&h3_t2v).unwrap()["ratio"], "21:9");
+
+        let mut h3_i2v = assignment();
+        h3_i2v.provider = "atlascloud".into();
+        h3_i2v.model = "minimax/h3-developer/image-to-video".into();
+        h3_i2v.modality = "image-to-video".into();
+        h3_i2v.inputs = vec![sample_input.clone()];
+        h3_i2v.request = serde_json::json!({"prompt":"h3 animate","duration":4,"resolution":"480p","imageId":"frame-1"});
+        h3_i2v.request_hash = sha256(&canonical(&h3_i2v.request).unwrap());
+        let h3_i2v_body = atlas.payload(&h3_i2v).unwrap();
+        assert_eq!(h3_i2v_body["resolution"], "480P");
+        assert_eq!(h3_i2v_body["ratio"], "adaptive");
+        assert_eq!(h3_i2v_body["duration"], 4);
+        assert_eq!(atlas.submit(&h3_i2v).unwrap().reference, "atlas-parity-1");
+
+        // 4. Wan 3.0 T2V & I2V allow 2..=30s and 480p/720p/1080p; I2V stages via uploadMedia
+        let mut wan_t2v = assignment();
+        wan_t2v.provider = "atlascloud".into();
+        wan_t2v.model = "alibaba/wan-3.0/text-to-video".into();
+        wan_t2v.request = serde_json::json!({"prompt":"long wan","duration":30,"resolution":"1080p","aspectRatio":"adaptive"});
+        let wan_t2v_body = atlas.payload(&wan_t2v).unwrap();
+        assert_eq!(wan_t2v_body["duration"], 30);
+        assert_eq!(wan_t2v_body["resolution"], "1080p");
+        assert_eq!(wan_t2v_body["ratio"], "adaptive");
+        assert_eq!(wan_t2v_body["audio"], true);
+
+        let mut wan_i2v = assignment();
+        wan_i2v.provider = "atlascloud".into();
+        wan_i2v.model = "alibaba/wan-3.0/image-to-video".into();
+        wan_i2v.modality = "image-to-video".into();
+        wan_i2v.inputs = vec![sample_input];
+        wan_i2v.request = serde_json::json!({"prompt":"wan animate","duration":25,"resolution":"720p","imageId":"frame-1"});
+        wan_i2v.request_hash = sha256(&canonical(&wan_i2v.request).unwrap());
+        let wan_i2v_body = atlas.payload(&wan_i2v).unwrap();
+        assert_eq!(wan_i2v_body["duration"], 25);
+        assert_eq!(wan_i2v_body["resolution"], "720p");
+        assert!(wan_i2v_body.get("ratio").is_none());
+        assert_eq!(atlas.submit(&wan_i2v).unwrap().reference, "atlas-parity-1");
+
+        // 5. BytePlus remains bounded to <=15s even though Wan allows up to 30s
+        let mut bp_too_long = assignment();
+        bp_too_long.provider = "byteplus".into();
+        bp_too_long.model = "dreamina-seedance-2-5-260628".into();
+        bp_too_long.request["duration"] = serde_json::json!(20);
+        assert!(matches!(
+            DirectProvider::fixture(&origin, "byteplus").payload(&bp_too_long),
+            Err(Error::Protocol("provider_duration_invalid"))
+        ));
+
+        // 6. Atlas upload host allowlist
+        assert!(atlas
+            .output_url(
+                "atlascloud",
+                &serde_json::json!({"output":{"url":"https://atlas-img.oss-accelerate-overseas.aliyuncs.com/staged.png"}})
+            )
+            .is_some());
+
+        server.join().unwrap();
+    }
 }

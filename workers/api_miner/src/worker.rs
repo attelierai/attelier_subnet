@@ -4,7 +4,11 @@ use crate::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64URL, Engine};
 use serde_json::Value;
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    path::PathBuf,
+    sync::{Condvar, Mutex},
+    time::Duration,
+};
 
 pub struct Worker<P: Provider> {
     pub worker_id: String,
@@ -694,6 +698,69 @@ impl<P: Provider> Worker<P> {
             return Err(err);
         }
         Ok(resumed + count)
+    }
+
+    /// Execute `run_concurrent` while invoking `keepalive` on a background thread
+    /// every `keepalive_interval`. Long-running video generations (>120s) stay
+    /// active in the gateway pool and renew short-lived offers before expiry.
+    pub fn run_concurrent_with_keepalive<F>(
+        &self,
+        coordinator: &Coordinator,
+        max_concurrency: usize,
+        keepalive_interval: Duration,
+        keepalive: F,
+    ) -> Result<usize>
+    where
+        P: Sync,
+        F: Fn() -> Result<()> + Sync,
+    {
+        if keepalive_interval.is_zero() {
+            return self.run_concurrent(coordinator, max_concurrency);
+        }
+        let stop_signal = (Mutex::new(false), Condvar::new());
+        std::thread::scope(|scope| {
+            let keepalive_ref = &keepalive;
+            let signal_ref = &stop_signal;
+            let handle = scope.spawn(move || {
+                let (lock, cvar) = signal_ref;
+                let mut stopped = match lock.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                while !*stopped {
+                    let (guard, timeout) = match cvar.wait_timeout(stopped, keepalive_interval) {
+                        Ok(pair) => pair,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    stopped = guard;
+                    if *stopped {
+                        break;
+                    }
+                    if timeout.timed_out() {
+                        drop(stopped);
+                        if let Err(err) = keepalive_ref() {
+                            eprintln!("keepalive_error={err}");
+                        }
+                        stopped = match lock.lock() {
+                            Ok(guard) => guard,
+                            Err(poisoned) => poisoned.into_inner(),
+                        };
+                    }
+                }
+            });
+            let outcome = self.run_concurrent(coordinator, max_concurrency);
+            {
+                let (lock, cvar) = &stop_signal;
+                let mut stopped = match lock.lock() {
+                    Ok(guard) => guard,
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                *stopped = true;
+                cvar.notify_all();
+            }
+            let _ = handle.join();
+            outcome
+        })
     }
 }
 

@@ -6,6 +6,7 @@ use fs2::FileExt;
 use std::{
     env, fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicI64, Ordering},
     thread,
     time::Duration,
 };
@@ -91,6 +92,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let offers =
                 offers_from_config(&env::var("ATTELIER_MINER_OFFERS").unwrap_or_default())?;
             let max_concurrency = max_concurrency_from_env()?;
+            let keepalive_interval = keepalive_interval_from_env()?;
             let mut renew_offers_at = 0;
             let mut first_attestation = true;
             let mut recover_runtime = true;
@@ -123,6 +125,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     &offers,
                     &mut renew_offers_at,
                     if continuous { max_concurrency } else { 1 },
+                    keepalive_interval,
                 ) {
                     Ok(()) => recover_runtime = false,
                     Err(error) if continuous => eprintln!("run_error={error}"),
@@ -277,6 +280,52 @@ fn enrollment(key: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn publish_offers(
+    control: &Coordinator,
+    attestation_expires_at: i64,
+    offers: &[Offer],
+    default_provider: Option<&str>,
+    enabled_providers: &[String],
+) -> attelier_api_miner::Result<i64> {
+    let now = attelier_api_miner::now_ms();
+    let expires_at = (now + 300_000).min(attestation_expires_at);
+    if expires_at <= now {
+        return Err(attelier_api_miner::Error::Protocol(
+            "attestation_not_current",
+        ));
+    }
+    for offer in offers {
+        let offer_provider = offer
+            .provider
+            .as_deref()
+            .or(default_provider)
+            .ok_or(attelier_api_miner::Error::Protocol(
+                "offer_provider_required",
+            ))?;
+        if !enabled_providers.iter().any(|p| p == offer_provider) {
+            return Err(attelier_api_miner::Error::Provider(format!(
+                "offer provider {offer_provider} is not enabled"
+            )));
+        }
+        let mut body = serde_json::Map::new();
+        body.insert("provider".into(), serde_json::json!(offer_provider));
+        body.insert("model".into(), serde_json::json!(offer.model));
+        body.insert("modality".into(), serde_json::json!(offer.modality));
+        if let Some(flat) = offer.quote_microusd {
+            body.insert("quoteMicrousd".into(), serde_json::json!(flat));
+        }
+        if let Some(per_sec) = offer.quote_microusd_per_second {
+            body.insert("quoteMicrousdPerSecond".into(), serde_json::json!(per_sec));
+        }
+        if let Some(by_dur) = &offer.quotes_by_duration {
+            body.insert("quotesByDuration".into(), serde_json::json!(by_dur));
+        }
+        body.insert("expiresAt".into(), serde_json::json!(expires_at));
+        control.offer(serde_json::Value::Object(body))?;
+    }
+    Ok(now)
+}
+
 fn run_once(
     root: &PathBuf,
     state: &PathBuf,
@@ -285,6 +334,7 @@ fn run_once(
     offers: &[Offer],
     renew_offers_at: &mut i64,
     max_concurrency: usize,
+    keepalive_interval: Duration,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let coordinator =
         env::var("ATTELIER_COORDINATOR_URL").map_err(|_| "ATTELIER_COORDINATOR_URL is required")?;
@@ -316,6 +366,7 @@ fn run_once(
                 None
             }
         });
+    let attestation_expires_at = attestation.expires_at;
     let worker = Worker {
         worker_id,
         miner_id,
@@ -327,37 +378,41 @@ fn run_once(
     if recover_runtime {
         worker.recover_new_runtime(&control)?;
     }
+    let renew_cadence_ms = keepalive_interval.as_millis() as i64;
     let now = attelier_api_miner::now_ms();
     if !offers.is_empty() && now >= *renew_offers_at {
-        let expires_at = (now + 300_000).min(worker.attestation.expires_at);
-        for offer in offers {
-            let offer_provider = offer
-                .provider
-                .as_deref()
-                .or(default_provider.as_deref())
-                .ok_or("offer provider is required when multiple providers are enabled")?;
-            if !enabled_providers.iter().any(|p| p == offer_provider) {
-                return Err(format!("offer provider {offer_provider} is not enabled").into());
-            }
-            let mut body = serde_json::Map::new();
-            body.insert("provider".into(), serde_json::json!(offer_provider));
-            body.insert("model".into(), serde_json::json!(offer.model));
-            body.insert("modality".into(), serde_json::json!(offer.modality));
-            if let Some(flat) = offer.quote_microusd {
-                body.insert("quoteMicrousd".into(), serde_json::json!(flat));
-            }
-            if let Some(per_sec) = offer.quote_microusd_per_second {
-                body.insert("quoteMicrousdPerSecond".into(), serde_json::json!(per_sec));
-            }
-            if let Some(by_dur) = &offer.quotes_by_duration {
-                body.insert("quotesByDuration".into(), serde_json::json!(by_dur));
-            }
-            body.insert("expiresAt".into(), serde_json::json!(expires_at));
-            control.offer(serde_json::Value::Object(body))?;
-        }
-        *renew_offers_at = now + 120_000;
+        let published_at = publish_offers(
+            &control,
+            attestation_expires_at,
+            offers,
+            default_provider.as_deref(),
+            &enabled_providers,
+        )?;
+        *renew_offers_at = published_at + renew_cadence_ms;
     }
-    let claimed = worker.run_concurrent(&control, max_concurrency)?;
+    let next_renew_at = AtomicI64::new(*renew_offers_at);
+    let pause_flag = root.join("pause.flag");
+    let claimed = worker.run_concurrent_with_keepalive(
+        &control,
+        max_concurrency,
+        keepalive_interval,
+        || {
+            if !offers.is_empty() && !pause_flag.exists() {
+                let published_at = publish_offers(
+                    &control,
+                    attestation_expires_at,
+                    offers,
+                    default_provider.as_deref(),
+                    &enabled_providers,
+                )?;
+                next_renew_at.store(published_at + renew_cadence_ms, Ordering::SeqCst);
+                Ok(())
+            } else {
+                control.heartbeat().map(|_| ())
+            }
+        },
+    )?;
+    *renew_offers_at = next_renew_at.load(Ordering::SeqCst);
     println!("claimed={}", claimed > 0);
     if max_concurrency > 1 {
         println!("claimed_count={claimed}");
@@ -387,6 +442,29 @@ fn direct_provider_from_env() -> Result<DirectProvider, Box<dyn std::error::Erro
         }
     }
     Ok(DirectProvider::from_env_auto()?)
+}
+
+const DEFAULT_KEEPALIVE_INTERVAL_SECS: u64 = 45;
+
+fn parse_keepalive_interval_secs(raw: Option<&str>) -> Result<Duration, Box<dyn std::error::Error>> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(value) => {
+            let secs: u64 = value
+                .parse()
+                .map_err(|_| "invalid ATTELIER_KEEPALIVE_INTERVAL_SECS")?;
+            // Must stay strictly below the gateway's 120s ApiMinerPool.active() TTL.
+            if !(5..=90).contains(&secs) {
+                return Err("ATTELIER_KEEPALIVE_INTERVAL_SECS must be between 5 and 90".into());
+            }
+            Ok(Duration::from_secs(secs))
+        }
+        None => Ok(Duration::from_secs(DEFAULT_KEEPALIVE_INTERVAL_SECS)),
+    }
+}
+
+fn keepalive_interval_from_env() -> Result<Duration, Box<dyn std::error::Error>> {
+    let raw = env::var("ATTELIER_KEEPALIVE_INTERVAL_SECS").ok();
+    parse_keepalive_interval_secs(raw.as_deref())
 }
 
 fn max_concurrency_from_env() -> Result<usize, Box<dyn std::error::Error>> {
@@ -503,5 +581,20 @@ mod tests {
             r#"[{"model":"dreamina-seedance-2-5-260628","modality":"text-to-video","quotesByDuration":{"05":95000}}]"#
         )
         .is_err());
+    }
+
+    #[test]
+    fn keepalive_interval_defaults_below_gateway_ttl_and_validates_bounds() {
+        assert_eq!(
+            parse_keepalive_interval_secs(None).unwrap(),
+            Duration::from_secs(45)
+        );
+        assert_eq!(
+            parse_keepalive_interval_secs(Some("30")).unwrap(),
+            Duration::from_secs(30)
+        );
+        assert!(parse_keepalive_interval_secs(Some("4")).is_err());
+        assert!(parse_keepalive_interval_secs(Some("91")).is_err());
+        assert!(parse_keepalive_interval_secs(Some("abc")).is_err());
     }
 }

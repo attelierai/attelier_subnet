@@ -110,10 +110,15 @@ impl DirectProvider {
             "google-cloud" => matches!(model, "veo-3.1-generate-001" | "veo-3.1-fast-generate-001"),
             "atlascloud" => matches!(
                 model,
-                "kwaivgi/kling-v4.0/text-to-video"
+                "kwaivgi/kling-v3.0-std/text-to-video"
+                    | "kwaivgi/kling-v3.0-std/image-to-video"
+                    | "kwaivgi/kling-v4.0/text-to-video"
                     | "kwaivgi/kling-v4.0/image-to-video"
                     | "kwaivgi/kling-image-v4.0/text-to-image"
                     | "minimax/h3-developer/text-to-video"
+                    | "minimax/h3-developer/image-to-video"
+                    | "alibaba/wan-3.0/text-to-video"
+                    | "alibaba/wan-3.0/image-to-video"
             ),
             "kie" => matches!(
                 model,
@@ -433,6 +438,20 @@ impl DirectProvider {
             .ok_or(Error::Protocol("provider_request_invalid"))?;
         let is_image_output = matches!(a.modality.as_str(), "text-to-image" | "image-to-image");
         let needs_image_input = matches!(a.modality.as_str(), "image-to-video" | "image-to-image");
+        let supports_video_resolution = a.provider == "atlascloud"
+            && matches!(
+                (a.model.as_str(), a.modality.as_str()),
+                ("minimax/h3-developer/image-to-video", "image-to-video")
+                    | ("alibaba/wan-3.0/text-to-video", "text-to-video")
+                    | ("alibaba/wan-3.0/image-to-video", "image-to-video")
+            );
+        let forbids_video_aspect = a.provider == "atlascloud"
+            && matches!(
+                (a.model.as_str(), a.modality.as_str()),
+                ("kwaivgi/kling-v3.0-std/image-to-video", "image-to-video")
+                    | ("minimax/h3-developer/image-to-video", "image-to-video")
+                    | ("alibaba/wan-3.0/image-to-video", "image-to-video")
+            );
         if object.keys().any(|key| {
             let allowed = if is_image_output {
                 matches!(
@@ -440,7 +459,9 @@ impl DirectProvider {
                     "prompt" | "aspectRatio" | "resolution" | "imageSize"
                 ) || (key == "imageId" && needs_image_input)
             } else {
-                matches!(key.as_str(), "prompt" | "duration" | "aspectRatio")
+                matches!(key.as_str(), "prompt" | "duration")
+                    || (key == "aspectRatio" && !forbids_video_aspect)
+                    || (key == "resolution" && supports_video_resolution)
                     || (key == "imageId" && needs_image_input)
             };
             !allowed
@@ -588,7 +609,7 @@ impl DirectProvider {
         let duration = object
             .get("duration")
             .and_then(Value::as_u64)
-            .filter(|v| *v >= 1 && *v <= 15)
+            .filter(|v| *v >= 1 && *v <= 30)
             .ok_or(Error::Protocol("provider_duration_invalid"))?;
         let aspect = object
             .get("aspectRatio")
@@ -598,16 +619,31 @@ impl DirectProvider {
             .get("aspectRatio")
             .and_then(Value::as_str)
             .filter(|v| matches!(*v, "16:9" | "9:16" | "1:1" | "auto"));
+        let atlas_h3_ratio = object
+            .get("aspectRatio")
+            .and_then(Value::as_str)
+            .filter(|v| matches!(*v, "21:9" | "16:9" | "4:3" | "1:1" | "3:4" | "9:16"));
+        let atlas_wan_ratio = object
+            .get("aspectRatio")
+            .and_then(Value::as_str)
+            .filter(|v| matches!(*v, "16:9" | "9:16" | "1:1" | "4:3" | "3:4" | "adaptive"));
+        let video_res = object.get("resolution").and_then(Value::as_str);
         Ok(match a.provider.as_str() {
             // ModelArk's video endpoint names the aspect field `ratio`; this is a
             // deliberately text-only v1 contract (no caller URLs or arbitrary JSON).
             "byteplus" if a.modality == "image-to-video" => {
+                if !(1..=15).contains(&duration) {
+                    return Err(Error::Protocol("provider_duration_invalid"));
+                }
                 let input = image()?;
                 // Seedance 2.5 derives the output ratio from its first frame.
                 // ModelArk rejects a fixed ratio together with first_frame.
                 serde_json::json!({"model":a.model,"content":[{"type":"text","text":prompt},{"type":"image_url","image_url":{"url":data_uri(input)},"role":"first_frame"}],"duration":duration,"ratio":"adaptive","resolution":"720p","watermark":false})
             }
             "byteplus" => {
+                if !(1..=15).contains(&duration) {
+                    return Err(Error::Protocol("provider_duration_invalid"));
+                }
                 serde_json::json!({"model":a.model,"content":[{"type":"text","text":prompt}],"duration":duration,"ratio":aspect,"resolution":"720p","watermark":false})
             }
             "kling" if a.modality == "image-to-video" => {
@@ -624,6 +660,9 @@ impl DirectProvider {
                 serde_json::json!({"model_name":a.model,"prompt":prompt,"duration":duration.to_string(),"aspect_ratio":aspect})
             }
             "google-cloud" => {
+                if !(1..=15).contains(&duration) {
+                    return Err(Error::Protocol("provider_duration_invalid"));
+                }
                 let mut instance = serde_json::json!({"prompt":prompt});
                 if a.modality == "image-to-video" {
                     let input = a
@@ -636,6 +675,19 @@ impl DirectProvider {
                     instance["image"] = serde_json::json!({"bytesBase64Encoded":input.bytes_base64,"mimeType":input.mime});
                 }
                 serde_json::json!({"instances":[instance],"parameters":{"aspectRatio":aspect,"durationSeconds":duration,"storageUri":format!("gs://{}/attelier-api-miner/",self.google_output_bucket.as_deref().ok_or(Error::Protocol("google_cloud_project_location_or_bucket"))?),"sampleCount":1}})
+            }
+            "atlascloud" if a.model == "kwaivgi/kling-v3.0-std/text-to-video" && a.modality == "text-to-video" => {
+                if !(3..=15).contains(&duration) {
+                    return Err(Error::Protocol("provider_duration_invalid"));
+                }
+                serde_json::json!({"model":a.model,"prompt":prompt,"duration":duration,"sound":true,"aspect_ratio":wide_aspect.filter(|v| *v != "auto").unwrap_or("16:9")})
+            }
+            "atlascloud" if a.model == "kwaivgi/kling-v3.0-std/image-to-video" && a.modality == "image-to-video" => {
+                if !(3..=15).contains(&duration) {
+                    return Err(Error::Protocol("provider_duration_invalid"));
+                }
+                let input = image()?;
+                serde_json::json!({"model":a.model,"prompt":prompt,"duration":duration,"sound":true,"image":data_uri(input)})
             }
             "atlascloud" if a.model == "kwaivgi/kling-v4.0/text-to-video" && a.modality == "text-to-video" => {
                 if !(3..=15).contains(&duration) {
@@ -654,7 +706,46 @@ impl DirectProvider {
                 if !(5..=15).contains(&duration) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
-                serde_json::json!({"model":a.model,"prompt":prompt,"duration":duration,"resolution":"768P","ratio":wide_aspect.filter(|v| *v != "auto").unwrap_or("16:9"),"prompt_expansion":false})
+                serde_json::json!({"model":a.model,"prompt":prompt,"duration":duration,"resolution":"768P","ratio":atlas_h3_ratio.unwrap_or("16:9"),"prompt_expansion":false})
+            }
+            "atlascloud" if a.model == "minimax/h3-developer/image-to-video" && a.modality == "image-to-video" => {
+                if !(4..=15).contains(&duration) {
+                    return Err(Error::Protocol("provider_duration_invalid"));
+                }
+                let resolution = match video_res.unwrap_or("480p") {
+                    "480p" => "480P",
+                    "768p" => "768P",
+                    _ => return Err(Error::Protocol("provider_request_unsupported")),
+                };
+                let input = image()?;
+                let ref_url = uploaded_image_url
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| data_uri(input));
+                serde_json::json!({"model":a.model,"prompt":prompt,"duration":duration,"resolution":resolution,"ratio":"adaptive","prompt_expansion":false,"image":ref_url})
+            }
+            "atlascloud" if a.model == "alibaba/wan-3.0/text-to-video" && a.modality == "text-to-video" => {
+                if !(2..=30).contains(&duration) {
+                    return Err(Error::Protocol("provider_duration_invalid"));
+                }
+                let resolution = match video_res.unwrap_or("720p") {
+                    "480p" | "720p" | "1080p" => video_res.unwrap_or("720p"),
+                    _ => return Err(Error::Protocol("provider_request_unsupported")),
+                };
+                serde_json::json!({"model":a.model,"prompt":prompt,"duration":duration,"resolution":resolution,"ratio":atlas_wan_ratio.unwrap_or("16:9"),"audio":true})
+            }
+            "atlascloud" if a.model == "alibaba/wan-3.0/image-to-video" && a.modality == "image-to-video" => {
+                if !(2..=30).contains(&duration) {
+                    return Err(Error::Protocol("provider_duration_invalid"));
+                }
+                let resolution = match video_res.unwrap_or("720p") {
+                    "480p" | "720p" | "1080p" => video_res.unwrap_or("720p"),
+                    _ => return Err(Error::Protocol("provider_request_unsupported")),
+                };
+                let input = image()?;
+                let ref_url = uploaded_image_url
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| data_uri(input));
+                serde_json::json!({"model":a.model,"prompt":prompt,"duration":duration,"resolution":resolution,"audio":true,"image":ref_url})
             }
             "atlascloud" => return Err(Error::Protocol("provider_model_not_approved")),
             "kie" if a.model == "kling-3.0/video" && a.modality == "text-to-video" => {
@@ -867,7 +958,9 @@ impl DirectProvider {
                 child_or_root("googleusercontent.com") || child_or_root("googleapis.com")
             }
             "atlascloud" => {
-                child_or_root("atlascloud.ai") || host == "atlas-media.oss-us-west-1.aliyuncs.com"
+                child_or_root("atlascloud.ai")
+                    || host == "atlas-media.oss-us-west-1.aliyuncs.com"
+                    || host == "atlas-img.oss-accelerate-overseas.aliyuncs.com"
             }
             "kie" => child_or_root("aiquickdraw.com") || child_or_root("redpandaai.co"),
             "higgsfield" => {
@@ -899,6 +992,70 @@ impl DirectProvider {
         let parsed: Value = serde_json::from_str(raw_json).ok()?;
         let url = parsed.pointer("/resultUrls/0").and_then(Value::as_str)?;
         self.output_url("kie", &serde_json::json!({"output": {"url": url}}))
+    }
+    fn upload_atlas_image(&self, input: &AssignmentInput) -> Result<String> {
+        let ext = match input.mime.as_str() {
+            "image/png" => "png",
+            "image/jpeg" => "jpg",
+            "image/webp" => "webp",
+            _ => return Err(Error::Protocol("assignment_input_invalid")),
+        };
+        #[cfg(test)]
+        let upload_url = if let Some(origin) = &self.test_origin {
+            origin
+                .join("upstream/atlascloud/upload")
+                .map_err(|_| Error::Protocol("provider_endpoint"))?
+        } else {
+            reqwest::Url::parse("https://api.atlascloud.ai/api/v1/model/uploadMedia")
+                .map_err(|_| Error::Protocol("provider_endpoint"))?
+        };
+        #[cfg(not(test))]
+        let upload_url = reqwest::Url::parse("https://api.atlascloud.ai/api/v1/model/uploadMedia")
+            .map_err(|_| Error::Protocol("provider_endpoint"))?;
+        let bytes = B64
+            .decode(&input.bytes_base64)
+            .map_err(|_| Error::Protocol("assignment_input_invalid"))?;
+        let boundary = format!("----attelierAtlasBoundary{}", now_ms());
+        let mut multipart = Vec::with_capacity(bytes.len() + 256);
+        multipart.extend_from_slice(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"reference.{ext}\"\r\nContent-Type: {}\r\n\r\n",
+                input.mime
+            )
+            .as_bytes(),
+        );
+        multipart.extend_from_slice(&bytes);
+        multipart.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let resp = self
+            .client
+            .post(upload_url)
+            .header("authorization", self.authorization("atlascloud")?)
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
+            .body(multipart)
+            .send()?;
+        if !resp.status().is_success() {
+            return Err(Error::Provider(format!(
+                "atlascloud-upload:{}",
+                resp.status().as_u16()
+            )));
+        }
+        let body: Value = serde_json::from_slice(&resp.bytes()?)?;
+        if let Some(code) = body.get("code").and_then(Value::as_u64) {
+            if code != 200 {
+                return Err(Error::Provider("atlascloud-upload-rejected".into()));
+            }
+        }
+        let url = body
+            .pointer("/data/download_url")
+            .or_else(|| body.pointer("/data/url"))
+            .or_else(|| body.pointer("/url"))
+            .and_then(Value::as_str)
+            .ok_or(Error::Protocol("provider_output_url"))?;
+        self.output_url("atlascloud", &serde_json::json!({"output": {"url": url}}))
+            .ok_or(Error::Protocol("provider_output_url"))
     }
     fn upload_kie_image(&self, a: &Assignment, input: &AssignmentInput) -> Result<String> {
         let ext = match input.mime.as_str() {
@@ -1043,6 +1200,14 @@ impl Provider for DirectProvider {
                 .first()
                 .ok_or(Error::Protocol("assignment_image_required"))?;
             match a.provider.as_str() {
+                "atlascloud"
+                    if matches!(
+                        a.model.as_str(),
+                        "minimax/h3-developer/image-to-video" | "alibaba/wan-3.0/image-to-video"
+                    ) =>
+                {
+                    Some(self.upload_atlas_image(input)?)
+                }
                 "kie" => Some(self.upload_kie_image(a, input)?),
                 "higgsfield" => Some(self.upload_higgsfield_image(input)?),
                 _ => None,
