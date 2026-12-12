@@ -328,3 +328,22 @@ concurrent slots. With this option, insufficient funds or a failed balance
 check skips only Atlas offers. Existing Atlas offers expire within 120 seconds.
 The next successful refresh resumes bidding automatically. This check does
 not reserve provider funds or interrupt work already accepted.
+
+### Experimental measured SNP guest
+
+Build the standard miner first. To add the static SNP collector, build
+`Dockerfile.snp` with `MINER_IMAGE` and `SNP_TOOLS_IMAGE` set to reviewed
+image references. The tools image must contain the Linux AMD64
+`/usr/local/bin/hippius-snp` collector. Pin both image digests in the
+release configuration. Run the image only inside an independently measured
+immutable launch containing the miner and its configuration. Container
+identity alone cannot establish guest identity.
+
+The overlay selects `ATTELIER_TEE_PROVIDER=hippius`. Provide the guest
+report interface and mount the current launch's public boot evidence at
+`/run/attestation/boot.json` read-only. The control key belongs on protected
+guest storage under `/state`. Review its public identity independently.
+The Phala enrollment command does not enroll SNP workers. On every
+attestation the worker binds a fresh challenge and runtime public keys to
+the report. A missing collector or invalid boot evidence stops admission.
+Never include provider credentials in the image or boot evidence.

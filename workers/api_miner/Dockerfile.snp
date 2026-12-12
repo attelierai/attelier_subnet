@@ -1,0 +1,11 @@
+# Supply reviewed immutable references for both images when releasing.
+ARG MINER_IMAGE
+ARG SNP_TOOLS_IMAGE
+FROM ${SNP_TOOLS_IMAGE} AS tools
+FROM ${MINER_IMAGE}
+COPY --from=tools /usr/local/bin/hippius-snp /usr/local/bin/hippius-snp
+ENV ATTELIER_TEE_PROVIDER=hippius \
+    ATTELIER_SNP_BOOT_EVIDENCE=/run/attestation/boot.json \
+    ATTELIER_MINER_STATE_DIR=/state
+USER worker
+CMD ["run"]

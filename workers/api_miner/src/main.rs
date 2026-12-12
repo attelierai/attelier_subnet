@@ -1,3 +1,4 @@
+mod hippius;
 use attelier_api_miner::{
     attestation_report_data_v2, enrollment_evidence, pause_requested, phala_quote, phala_vm_config,
     Attestation, ControlKey, Coordinator, DirectProvider, DurableState, Keys, Worker,
@@ -236,7 +237,11 @@ fn attest(
         &runtime.public(),
         &runtime.encryption_public(),
     )?;
-    let quote = phala_quote(&report_data)?;
+    let quote = match env::var("ATTELIER_TEE_PROVIDER").as_deref() {
+        Ok("hippius") => hippius::quote(&report_data)?,
+        Ok("phala") | Err(env::VarError::NotPresent) => phala_quote(&report_data)?,
+        _ => return Err("unsupported_tee_provider".into()),
+    };
     let (attestation, session_id, provision) =
         control.attest_with_provision(&control_key, &nonce, &report_data, &quote)?;
     fs::write(
@@ -265,6 +270,11 @@ fn enrollment(key: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         &runtime.public(),
         &runtime.encryption_public(),
     )?;
+    if env::var_os("ATTELIER_TEE_PROVIDER").is_some()
+        && env::var("ATTELIER_TEE_PROVIDER").as_deref() != Ok("phala")
+    {
+        return Err("phala_enrollment_only".into());
+    }
     let quote = phala_quote(&report_data)?;
     let vm_config = phala_vm_config()?;
     println!(
