@@ -83,7 +83,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         "attest" => {
             let _lock = ProcessLock::acquire(&root)?;
-            attest(&root, &state, &key, &Keys::fresh())?
+            attest(&root, &state, &key, &Keys::fresh())?;
         }
         "run-once" | "run" => {
             let _lock = ProcessLock::acquire(&root)?;
@@ -95,6 +95,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let keepalive_interval = keepalive_interval_from_env()?;
             let mut renew_offers_at = 0;
             let mut first_attestation = true;
+            let mut provision = None;
             let mut recover_runtime = true;
             loop {
                 let current = DurableState::load(&state)?;
@@ -113,7 +114,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         .and_then(|v| serde_json::from_slice::<Attestation>(&v).ok())
                         .is_none_or(|a| a.expires_at <= attelier_api_miner::now_ms() + 60_000);
                 if renew {
-                    attest(&root, &state, &key, &runtime)?;
+                    provision = attest(&root, &state, &key, &runtime)?;
                     first_attestation = false;
                     renew_offers_at = 0;
                 }
@@ -121,6 +122,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     &root,
                     &state,
                     &runtime,
+                    provision.as_ref(),
                     recover_runtime,
                     &offers,
                     &mut renew_offers_at,
@@ -220,7 +222,7 @@ fn attest(
     state: &PathBuf,
     key: &PathBuf,
     runtime: &Keys,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<Option<zeroize::Zeroizing<String>>, Box<dyn std::error::Error>> {
     let coordinator =
         env::var("ATTELIER_COORDINATOR_URL").map_err(|_| "ATTELIER_COORDINATOR_URL is required")?;
     let worker_id = env::var("ATTELIER_WORKER_ID").map_err(|_| "ATTELIER_WORKER_ID is required")?;
@@ -235,7 +237,8 @@ fn attest(
         &runtime.encryption_public(),
     )?;
     let quote = phala_quote(&report_data)?;
-    let (attestation, session_id) = control.attest(&control_key, &nonce, &report_data, &quote)?;
+    let (attestation, session_id, provision) =
+        control.attest_with_provision(&control_key, &nonce, &report_data, &quote)?;
     fs::write(
         root.join("attestation.json"),
         serde_json::to_vec(&attestation)?,
@@ -244,7 +247,7 @@ fn attest(
     current.session_id = Some(session_id);
     current.save(&state)?;
     println!("attestation=verified expiresAt={}", attestation.expires_at);
-    Ok(())
+    Ok(provision)
 }
 
 /// Emits public evidence only. The CVM bootstrap transports it to the private
@@ -350,6 +353,7 @@ fn run_once(
     root: &PathBuf,
     state: &PathBuf,
     runtime: &Keys,
+    provision: Option<&zeroize::Zeroizing<String>>,
     recover_runtime: bool,
     offers: &[Offer],
     renew_offers_at: &mut i64,
@@ -373,7 +377,18 @@ fn run_once(
         runtime.clone(),
     )?
     .with_session(session_id);
-    let provider = direct_provider_from_env()?;
+    let provider = if env::var("ATTELIER_ATLAS_PROVISION").as_deref() == Ok("attested") {
+        let providers = env::var("ATTELIER_PROVIDERS")?
+            .split(',')
+            .map(|v| v.trim().to_owned())
+            .collect::<Vec<_>>();
+        DirectProvider::with_attested_atlas(
+            &providers,
+            provision.ok_or("atlas_provision_missing")?,
+        )?
+    } else {
+        direct_provider_from_env()?
+    };
     let enabled_providers = provider.enabled_providers();
     let default_provider = env::var("ATTELIER_PROVIDER")
         .ok()

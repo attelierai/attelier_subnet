@@ -233,6 +233,21 @@ impl DirectProvider {
         Self::from_env_providers(&detected)
     }
     pub fn from_env_providers(providers: &[String]) -> Result<Self> {
+        Self::configured(providers, None)
+    }
+    pub fn with_attested_atlas(
+        providers: &[String],
+        atlas: &zeroize::Zeroizing<String>,
+    ) -> Result<Self> {
+        if !providers.iter().any(|p| p == "atlascloud") {
+            return Err(Error::Protocol("atlas_not_selected"));
+        }
+        Self::configured(providers, Some(atlas))
+    }
+    fn configured(
+        providers: &[String],
+        atlas: Option<&zeroize::Zeroizing<String>>,
+    ) -> Result<Self> {
         if providers.is_empty() {
             return Err(Error::Protocol("unsupported_provider"));
         }
@@ -267,6 +282,10 @@ impl DirectProvider {
                 kling_access_key = Some(zeroize::Zeroizing::new(access));
                 kling_secret_key = Some(zeroize::Zeroizing::new(secret));
             } else {
+                if let Some(secret) = atlas.filter(|_| provider == "atlascloud") {
+                    keys.insert(provider.to_owned(), secret.clone());
+                    continue;
+                }
                 let variable = Self::key_env_var(provider)
                     .ok_or(Error::Protocol("unsupported_provider"))?;
                 let key = std::env::var(variable)

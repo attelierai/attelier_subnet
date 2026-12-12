@@ -299,6 +299,18 @@ impl Coordinator {
         report_data: &str,
         quote: &Value,
     ) -> Result<(Attestation, String)> {
+        let (proof, session, _) =
+            self.attest_with_provision(control, challenge, report_data, quote)?;
+        Ok((proof, session))
+    }
+
+    pub fn attest_with_provision(
+        &self,
+        control: &ControlKey,
+        challenge: &str,
+        report_data: &str,
+        quote: &Value,
+    ) -> Result<(Attestation, String, Option<zeroize::Zeroizing<String>>)> {
         let raw_quote = quote
             .get("quote")
             .cloned()
@@ -322,6 +334,33 @@ impl Coordinator {
             .ok_or(Error::Protocol("attestation_session_missing"))?
             .to_owned();
         attestation.validate()?;
-        Ok((attestation, session))
+        let provision = if let Some(envelope) = value.get("encryptedProvision") {
+            let sealed: EncryptedAssignment = serde_json::from_value(envelope.clone())?;
+            let mut grant = self
+                .keys
+                .decrypt_assignment(&sealed, &format!("attelier/atlas-provision/v1:{session}"))?;
+            let Some(Value::String(secret)) =
+                grant.as_object_mut().and_then(|obj| obj.remove("secret"))
+            else {
+                return Err(Error::Protocol("provision_missing"));
+            };
+            let secret = zeroize::Zeroizing::new(secret);
+            if grant["provider"] != "atlascloud"
+                || grant["workerId"] != self.worker_id
+                || grant["minerId"] != self.miner_id
+                || grant["sessionId"] != session
+                || grant["challenge"] != challenge
+                || grant["expiresAt"] != attestation.expires_at
+                || secret.is_empty()
+                || secret.len() > 4096
+                || !secret.bytes().all(|b| b.is_ascii_graphic())
+            {
+                return Err(Error::Protocol("provision_binding"));
+            }
+            Some(secret)
+        } else {
+            None
+        };
+        Ok((attestation, session, provision))
     }
 }

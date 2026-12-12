@@ -1262,9 +1262,19 @@ mod tests {
             &keys.encryption_public(),
         )
         .unwrap();
-        let (attestation, session) = coordinator
-            .attest(&control, &nonce, &report_data, &quote)
+        let (attestation, session, provision) = coordinator
+            .attest_with_provision(&control, &nonce, &report_data, &quote)
             .unwrap();
+        if std::env::var_os("ATTELIER_TEST_PROVISION").is_some() {
+            let grant = provision.expect("missing encrypted grant");
+            assert!(grant.as_str() == "offline-fixture");
+            let provider =
+                DirectProvider::with_attested_atlas(&["atlascloud".into()], &grant).unwrap();
+            assert!(provider
+                .enabled_providers()
+                .iter()
+                .any(|p| p == "atlascloud"));
+        }
         DurableState {
             session_id: Some(session),
             ..Default::default()
