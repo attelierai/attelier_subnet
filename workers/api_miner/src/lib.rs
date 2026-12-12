@@ -1525,6 +1525,42 @@ mod tests {
     }
 
     #[test]
+    fn atlas_balance_refresh_handles_refill_and_invalid_responses() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}/", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            for body in [
+                r#"{"available":{"currency":"usd","value":"0.004251"}}"#,
+                r#"{"available":{"currency":"usd","value":"5.00"}}"#,
+                r#"{"available":{"currency":"eur","value":"5"}}"#,
+                r#"{"available":{"currency":"usd","value":"-1"}}"#,
+                r#"{}"#,
+            ] {
+                let (mut s, _) = listener.accept().unwrap();
+                let mut buf = [0; 4096];
+                let n = s.read(&mut buf).unwrap();
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(req.starts_with("GET /public/v1/balance "));
+                assert!(req
+                    .to_lowercase()
+                    .contains("authorization: bearer fixture-key"));
+                write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            }
+        });
+        let atlas = DirectProvider::fixture(&origin, "atlascloud");
+        for expected in [Some(4251), Some(5_000_000), None, None, None] {
+            assert_eq!(atlas.atlas_balance_micros(), expected);
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
     fn atlascloud_provider_supports_kling4_and_minimax_h3_submit_poll_and_hosts() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();

@@ -286,6 +286,7 @@ fn publish_offers(
     offers: &[Offer],
     default_provider: Option<&str>,
     enabled_providers: &[String],
+    provider: &DirectProvider,
 ) -> attelier_api_miner::Result<i64> {
     let now = attelier_api_miner::now_ms();
     let expires_at = (now + 300_000).min(attestation_expires_at);
@@ -294,18 +295,32 @@ fn publish_offers(
             "attestation_not_current",
         ));
     }
+    let floor = env::var("ATTELIER_ATLAS_MIN_BALANCE_MICROUSD").ok();
+    let mut funded = None;
     for offer in offers {
-        let offer_provider = offer
-            .provider
-            .as_deref()
-            .or(default_provider)
-            .ok_or(attelier_api_miner::Error::Protocol(
-                "offer_provider_required",
-            ))?;
+        let offer_provider = offer.provider.as_deref().or(default_provider).ok_or(
+            attelier_api_miner::Error::Protocol("offer_provider_required"),
+        )?;
         if !enabled_providers.iter().any(|p| p == offer_provider) {
             return Err(attelier_api_miner::Error::Provider(format!(
                 "offer provider {offer_provider} is not enabled"
             )));
+        }
+        let guarded = offer_provider == "atlascloud" && floor.is_some();
+        if guarded
+            && !*funded.get_or_insert_with(|| {
+                floor
+                    .as_ref()
+                    .and_then(|v| v.parse::<u64>().ok())
+                    .filter(|minimum| *minimum > 0)
+                    .is_some_and(|minimum| {
+                        provider
+                            .atlas_balance_micros()
+                            .is_some_and(|v| v >= minimum)
+                    })
+            })
+        {
+            continue;
         }
         let mut body = serde_json::Map::new();
         body.insert("provider".into(), serde_json::json!(offer_provider));
@@ -320,7 +335,12 @@ fn publish_offers(
         if let Some(by_dur) = &offer.quotes_by_duration {
             body.insert("quotesByDuration".into(), serde_json::json!(by_dur));
         }
-        body.insert("expiresAt".into(), serde_json::json!(expires_at));
+        let expiry = if guarded {
+            expires_at.min(now + 120_000)
+        } else {
+            expires_at
+        };
+        body.insert("expiresAt".into(), serde_json::json!(expiry));
         control.offer(serde_json::Value::Object(body))?;
     }
     Ok(now)
@@ -387,6 +407,7 @@ fn run_once(
             offers,
             default_provider.as_deref(),
             &enabled_providers,
+            &worker.provider,
         )?;
         *renew_offers_at = published_at + renew_cadence_ms;
     }
@@ -404,6 +425,7 @@ fn run_once(
                     offers,
                     default_provider.as_deref(),
                     &enabled_providers,
+                    &worker.provider,
                 )?;
                 next_renew_at.store(published_at + renew_cadence_ms, Ordering::SeqCst);
                 Ok(())

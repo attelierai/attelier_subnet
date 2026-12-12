@@ -153,6 +153,39 @@ impl DirectProvider {
             _ => None,
         }
     }
+    /// One bounded, read-only check per offer refresh. Unknown balances
+    /// suppress Atlas bids without interrupting other providers or active jobs.
+    pub fn atlas_balance_micros(&self) -> Option<u64> {
+        let key = self.keys.get("atlascloud")?;
+        let url = reqwest::Url::parse("https://api.atlascloud.ai/public/v1/balance").ok()?;
+        #[cfg(test)]
+        let url = self.test_origin.as_ref()?.join(url.path()).ok()?;
+        let response = self
+            .client
+            .get(url)
+            .bearer_auth(key.as_str())
+            .timeout(std::time::Duration::from_secs(4))
+            .send()
+            .ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let body: Value = serde_json::from_reader(response.take(16384)).ok()?;
+        let available = body.get("available")?;
+        if available.get("currency")?.as_str()? != "usd" {
+            return None;
+        }
+        let amount = available.get("value")?.as_str()?;
+        let (whole, fraction) = amount.split_once('.').unwrap_or((amount, ""));
+        if fraction.len() > 6 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        whole
+            .parse::<u64>()
+            .ok()?
+            .checked_mul(1_000_000)?
+            .checked_add(format!("{fraction:0<6}").parse::<u64>().ok()?)
+    }
     pub fn enabled_providers(&self) -> Vec<String> {
         self.enabled_providers.iter().cloned().collect()
     }

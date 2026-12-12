@@ -318,3 +318,13 @@ ATTELIER_API_MINER_NODE_RUNNER=/absolute/path/to/api-miner-node-runner.mjs \
   cargo test --manifest-path workers/api_miner/Cargo.toml \
   rust_worker_completes_real_node_gateway_encrypted_lifecycle -- --ignored --nocapture
 ```
+
+### Optional Atlas balance check
+
+Set `ATTELIER_ATLAS_MIN_BALANCE_MICROUSD` in the worker container to a positive
+integer in millionths of a US dollar to check the available USD balance before
+each batch of offers. Allow for the most expensive supported request and
+concurrent slots. With this option, insufficient funds or a failed balance
+check skips only Atlas offers. Existing Atlas offers expire within 120 seconds.
+The next successful refresh resumes bidding automatically. This check does
+not reserve provider funds or interrupt work already accepted.
