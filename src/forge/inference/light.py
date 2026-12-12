@@ -31,7 +31,12 @@ from forge.inference.light_io import (
     fetch_feed,
     final_allocation_public_key,
 )
-from forge.inference.light_registry import ARCHIVE_URL, RegistryError, verify_finalized_registry
+from forge.inference.light_registry import (
+    ARCHIVE_URL,
+    FINNEY_URL,
+    RegistryError,
+    verify_finalized_registry,
+)
 from forge.inference.prelaunch import DAY_MS, GENESIS, HOUR_MS, canonical, digest, simulate
 from forge.inference.primary_follow import API_ALLOCATION_PUBLIC_KEY, PRIMARY_HOTKEY
 
@@ -508,6 +513,18 @@ def main() -> None:
         parser.error("an allocation key requires the API mechanism")
     if not args.dry_run and (not args.wallet or not args.hotkey):
         parser.error("--wallet.name and --wallet.hotkey are required unless --dry-run")
+    private_rpc = (
+        args.network
+        if args.network != "finney"
+        else str(os.environ.get("SUBTENSOR_PRIVATE_URL") or "").strip()
+    )
+    if private_rpc:
+        registry_primary = private_rpc
+        registry_fallbacks: tuple[str, ...] = (FINNEY_URL, ARCHIVE_URL)
+    else:
+        registry_primary = FINNEY_URL
+        registry_fallbacks = (ARCHIVE_URL,)
+
     try:
         # Dry-run must not advance a running writer's local state. Each CLI
         # process owns its state directory; only publication loads a wallet.
@@ -523,7 +540,8 @@ def main() -> None:
                 ),
                 registry_verifier=partial(
                     verify_finalized_registry,
-                    network=ARCHIVE_URL if args.network == "finney" else args.network,
+                    network=registry_primary,
+                    fallback_networks=registry_fallbacks,
                 ),
             )
         else:
@@ -534,11 +552,14 @@ def main() -> None:
                 writer_lock=True,
                 registry_verifier=partial(
                     verify_finalized_registry,
-                    network=ARCHIVE_URL if args.network == "finney" else args.network,
+                    network=registry_primary,
+                    fallback_networks=registry_fallbacks,
                 ),
             )
-    except (LightError, OSError, sqlite3.Error, ValueError) as error:
-        reason = str(error) if isinstance(error, LightError) else "light_unavailable"
+    except (LightError, RegistryError, OSError, sqlite3.Error, ValueError) as error:
+        reason = (
+            str(error) if isinstance(error, (LightError, RegistryError)) else "light_unavailable"
+        )
         print(reason, flush=True)
         raise SystemExit(1) from error
     publisher = None
@@ -599,7 +620,7 @@ def main() -> None:
             args.state_dir / "api-observation",
             args.observe_api_allocation,
             args.observe_api_public_key_file,
-            network=ARCHIVE_URL if args.network == "finney" else args.network,
+            network=registry_primary,
             interval=args.interval_seconds,
             once=args.once,
             allow_http_fixture=args.allow_http_fixture,
@@ -651,8 +672,19 @@ def main() -> None:
                 if not args.dry_run and body["mode"] != "live":
                     raise LightError("light_live_feed_required")
                 artifact = runner.process(raw)
-        except (LightError, OSError, RuntimeError, sqlite3.Error, ValueError) as error:
-            reason = str(error) if isinstance(error, LightError) else "light_unavailable"
+        except (
+            LightError,
+            RegistryError,
+            OSError,
+            RuntimeError,
+            sqlite3.Error,
+            ValueError,
+        ) as error:
+            reason = (
+                str(error)
+                if isinstance(error, (LightError, RegistryError))
+                else "light_unavailable"
+            )
             runner.unavailable(reason)
             print(reason, flush=True)
             # Only a failed fetch/authentication/registry stage starts the

@@ -331,6 +331,7 @@ class FinalAllocationRunner:
             raise FinalAllocationError("final_allocation_policy")
         self.state_dir, self.public_key, self.policy_hash = state_dir, public_key, policy_hash
         self.registry_verifier = registry_verifier
+        self._verified_digest: str | None = None
         self.expected_network = expected_network
         self.expected_netuid = expected_netuid
         self.expected_genesis = expected_genesis
@@ -364,7 +365,10 @@ class FinalAllocationRunner:
             expected_netuid=self.expected_netuid,
             expected_genesis=self.expected_genesis,
         )
-        if self.registry_verifier is not None:
+        feed_digest = digest(body)
+        # Cache only checks made by this runner. A persisted receipt might have
+        # been accepted offline, without checking its registry against Finney.
+        if self.registry_verifier is not None and self._verified_digest != feed_digest:
             self.registry_verifier(
                 {
                     **body["registry"],
@@ -375,7 +379,6 @@ class FinalAllocationRunner:
                     ],
                 }
             )
-        feed_digest = digest(body)
         try:
             with sqlite3.connect(self.database, timeout=30, isolation_level=None) as connection:
                 connection.execute("BEGIN IMMEDIATE")
@@ -398,6 +401,8 @@ class FinalAllocationRunner:
                         (body["sequence"], feed_digest, raw, canonical(body)),
                     )
                 connection.execute("COMMIT")
+            if self.registry_verifier is not None:
+                self._verified_digest = feed_digest
             _atomic_write(self.state_dir / "latest-final-allocation.json", body)
             _atomic_write(
                 self.state_dir / "status.json",
