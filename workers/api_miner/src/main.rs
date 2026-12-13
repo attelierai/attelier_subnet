@@ -95,7 +95,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let max_concurrency = max_concurrency_from_env()?;
             let keepalive_interval = keepalive_interval_from_env()?;
             let mut renew_offers_at = 0;
-            let mut first_attestation = true;
+            let mut needs_attestation = true;
+            let mut retry_seconds = 2;
             let mut provision = None;
             let mut recover_runtime = true;
             loop {
@@ -109,14 +110,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 let attestation_path = env::var("ATTELIER_TEE_ATTESTATION_FILE")
                     .unwrap_or_else(|_| root.join("attestation.json").display().to_string());
-                let renew = first_attestation
+                let renew = needs_attestation
                     || fs::read(&attestation_path)
                         .ok()
                         .and_then(|v| serde_json::from_slice::<Attestation>(&v).ok())
                         .is_none_or(|a| a.expires_at <= attelier_api_miner::now_ms() + 60_000);
                 if renew {
-                    provision = attest(&root, &state, &key, &runtime)?;
-                    first_attestation = false;
+                    // Do not claim or advertise with the old session after a failed
+                    // renewal. A fresh challenge is required for each attempt.
+                    provision = match attest(&root, &state, &key, &runtime) {
+                        Ok(grant) => grant,
+                        Err(_) if continuous => {
+                            needs_attestation = true;
+                            eprintln!("attestation_failed retry_seconds={retry_seconds}");
+                            thread::sleep(Duration::from_secs(retry_seconds));
+                            retry_seconds = (retry_seconds * 2).min(60);
+                            continue;
+                        }
+                        Err(error) => return Err(error),
+                    };
+                    needs_attestation = false;
+                    retry_seconds = 2;
                     renew_offers_at = 0;
                 }
                 match run_once(
@@ -131,7 +145,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     keepalive_interval,
                 ) {
                     Ok(()) => recover_runtime = false,
-                    Err(error) if continuous => eprintln!("run_error={error}"),
+                    Err(error) if continuous => {
+                        if matches!(error.downcast_ref::<attelier_api_miner::Error>(),
+                            Some(attelier_api_miner::Error::Provider(code))
+                                if matches!(code.as_str(), "coordinator:401" | "coordinator:403"))
+                        {
+                            needs_attestation = true;
+                        }
+                        eprintln!("run_error={error}");
+                    }
                     Err(error) => return Err(error),
                 }
                 if !continuous {
