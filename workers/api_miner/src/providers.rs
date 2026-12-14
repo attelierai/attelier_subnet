@@ -110,7 +110,11 @@ impl DirectProvider {
             "google-cloud" => matches!(model, "veo-3.1-generate-001" | "veo-3.1-fast-generate-001"),
             "atlascloud" => matches!(
                 model,
-                "kwaivgi/kling-v3.0-std/text-to-video"
+                "bytedance/seedance-2.5/text-to-video"
+                    | "bytedance/seedance-2.0/text-to-video"
+                    | "bytedance/seedance-2.5/image-to-video"
+                    | "bytedance/seedance-2.0/image-to-video"
+                    | "kwaivgi/kling-v3.0-std/text-to-video"
                     | "kwaivgi/kling-v3.0-std/image-to-video"
                     | "kwaivgi/kling-v4.0/text-to-video"
                     | "kwaivgi/kling-v4.0/image-to-video"
@@ -728,6 +732,31 @@ impl DirectProvider {
                 }
                 serde_json::json!({"instances":[instance],"parameters":{"aspectRatio":aspect,"durationSeconds":duration,"storageUri":format!("gs://{}/attelier-api-miner/",self.google_output_bucket.as_deref().ok_or(Error::Protocol("google_cloud_project_location_or_bucket"))?),"sampleCount":1}})
             }
+            "atlascloud" if matches!(
+                (a.model.as_str(), a.modality.as_str()),
+                ("bytedance/seedance-2.5/text-to-video" | "bytedance/seedance-2.0/text-to-video", "text-to-video")
+                    | ("bytedance/seedance-2.5/image-to-video" | "bytedance/seedance-2.0/image-to-video", "image-to-video")
+            ) => {
+                if !matches!(duration, 5 | 10) {
+                    return Err(Error::Protocol("provider_duration_invalid"));
+                }
+                let ratio = match (needs_image_input, object.get("aspectRatio")) {
+                    (true, None) => "adaptive",
+                    (true, Some(v)) if v == "adaptive" => "adaptive",
+                    (false, None) => "16:9",
+                    (false, Some(_)) => aspect.ok_or(Error::Protocol("provider_request_unsupported"))?,
+                    _ => return Err(Error::Protocol("provider_request_unsupported")),
+                };
+                let mut body = serde_json::json!({
+                    "model": a.model, "prompt": prompt, "duration": duration,
+                    "resolution": "720p", "ratio": ratio, "generate_audio": true
+                });
+                if needs_image_input {
+                    body["image"] = Value::String(uploaded_image_url
+                        .ok_or(Error::Protocol("assignment_image_required"))?.to_owned());
+                }
+                body
+            }
             "atlascloud" if a.model == "kwaivgi/kling-v3.0-std/text-to-video" && a.modality == "text-to-video" => {
                 if !(3..=15).contains(&duration) {
                     return Err(Error::Protocol("provider_duration_invalid"));
@@ -1256,6 +1285,8 @@ impl Provider for DirectProvider {
                     if matches!(
                         a.model.as_str(),
                         "minimax/h3-developer/image-to-video" | "alibaba/wan-3.0/image-to-video"
+                            | "bytedance/seedance-2.5/image-to-video"
+                            | "bytedance/seedance-2.0/image-to-video"
                     ) =>
                 {
                     Some(self.upload_atlas_image(input)?)

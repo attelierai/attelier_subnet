@@ -1576,7 +1576,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let origin = format!("http://{address}/");
         let server = thread::spawn(move || {
-            for _ in 0..6 {
+            for _ in 0..12 {
                 let (mut s, _) = listener.accept().unwrap();
                 let mut raw = vec![0; 8192];
                 let n = s.read(&mut raw).unwrap();
@@ -1641,6 +1641,23 @@ mod tests {
         assert_eq!(img_body["num_images"], 1);
         let img_sub = atlas.submit(&kling_img).unwrap();
         assert_eq!(atlas.collect(&kling_img, &img_sub).unwrap(), b"atlas-media");
+
+        for version in ["2.0", "2.5"] {
+            let mut seedance = assignment();
+            seedance.provider = "atlascloud".into();
+            seedance.model = format!("bytedance/seedance-{version}/text-to-video");
+            assert_eq!(atlas.payload(&seedance).unwrap(), serde_json::json!({
+                "model": seedance.model, "prompt": "test", "duration": 5,
+                "ratio": "16:9", "resolution": "720p", "generate_audio": true
+            }));
+            let sub = atlas.submit(&seedance).unwrap();
+            assert_eq!(atlas.collect(&seedance, &sub).unwrap(), b"atlas-media");
+            seedance.request["aspectRatio"] = serde_json::json!("adaptive");
+            assert!(atlas.payload(&seedance).is_err());
+            seedance.request["aspectRatio"] = serde_json::json!("9:16");
+            seedance.request["duration"] = serde_json::json!(15);
+            assert!(atlas.payload(&seedance).is_err());
+        }
 
         // MiniMax H3 Developer payload check
         let mut h3 = assignment();
@@ -1941,7 +1958,7 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let origin = format!("http://{address}/");
         let server = thread::spawn(move || {
-            for _ in 0..4 {
+            for _ in 0..8 {
                 let (mut s, _) = listener.accept().unwrap();
                 let mut raw = vec![0; 16384];
                 let n = s.read(&mut raw).unwrap();
@@ -2010,6 +2027,18 @@ mod tests {
             sha256: sha256(b"png-bytes"),
             bytes_base64: B64.encode(b"png-bytes"),
         };
+        for version in ["2.0", "2.5"] {
+            let mut seedance = assignment();
+            seedance.provider = "atlascloud".into();
+            seedance.model = format!("bytedance/seedance-{version}/image-to-video");
+            seedance.modality = "image-to-video".into();
+            seedance.inputs = vec![sample_input.clone()];
+            seedance.request = serde_json::json!({
+                "prompt": "animate", "duration": 10, "aspectRatio": "adaptive", "imageId": "frame-1"
+            });
+            seedance.request_hash = sha256(&canonical(&seedance.request).unwrap());
+            assert_eq!(atlas.submit(&seedance).unwrap().reference, "atlas-parity-1");
+        }
         let mut kling3_i2v = assignment();
         kling3_i2v.provider = "atlascloud".into();
         kling3_i2v.model = "kwaivgi/kling-v3.0-std/image-to-video".into();

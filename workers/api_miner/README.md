@@ -103,7 +103,7 @@ The single audited worker binary supports all 7 upstream provider families (`byt
 
 | Family | Providers | Reviewed Models | Modalities | Rollout |
 |---|---|---|---|---|
-| **Seedance** | `byteplus`, `fal`, `higgsfield` | Seedance 2.5, 2.0, 2.0 Fast, 2.0 Mini | `text-to-video`, `image-to-video` | **Wave 1 (Launch)** |
+| **Seedance** | `atlascloud`, `byteplus`, `fal`, `higgsfield` | Seedance 2.5, 2.0, 2.0 Fast, 2.0 Mini | `text-to-video`, `image-to-video` | **Wave 1 (Launch)** |
 | **Kling** | `atlascloud`, `fal`, `kie`, `higgsfield`, `kling` | Kling 4.0 (Video & Image), Kling 3.0 / 3 Turbo, Kling 2.6 / 2.5 Turbo | `text-to-video`, `image-to-video`, `text-to-image`, `image-to-image` | Staged |
 | **Veo 3.1** | `google-cloud`, `fal` | Veo 3.1, Veo 3.1 Fast | `text-to-video`, `image-to-video` | Staged |
 | **MiniMax H3 / Hailuo** | `fal`, `atlascloud`, `higgsfield` | MiniMax H3 Max, MiniMax H3 Developer, Hailuo 2.3 | `text-to-video`, `image-to-video` | Staged |
@@ -113,6 +113,8 @@ The single audited worker binary supports all 7 upstream provider families (`byt
 | **FLUX 2 Flash** | `fal` | FLUX 2 Flash (Create & Edit) | `text-to-image`, `image-to-image` | Staged |
 | **Seedream 5 Lite** | `fal` | Seedream 5 Lite (Create & Edit) | `text-to-image`, `image-to-image` | Staged |
 | **Ideogram / Recraft** | `higgsfield` | Ideogram 4.0, Recraft 4.1 | `text-to-image` | Staged |
+
+Atlas Seedance supports `bytedance/seedance-{2.0,2.5}/{text-to-video,image-to-video}` at 720p for 5 or 10 seconds with audio. Text accepts 16:9 and 9:16. Image requests use one uploaded frame and adaptive framing. Publish a separate offer for each model and modality.
 
 Production starts with **Seedance only** via the gateway's `enabledModels` allowlist in the API miner config (e.g. `["dreamina-seedance-2-5-260628", "bytedance/seedance-2.5/text-to-video"]`). To enable another family (for example Kling 4.0), add its canonical or upstream model IDs to `enabledModels` and publish offers with `"provider": "atlascloud"` in `ATTELIER_MINER_OFFERS`.
 
