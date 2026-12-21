@@ -178,7 +178,11 @@ impl DirectProvider {
     /// suppress Atlas bids without interrupting other providers or active jobs.
     pub fn atlas_balance_micros(&self) -> Option<u64> {
         let key = self.keys.get("atlascloud")?;
-        let url = reqwest::Url::parse("https://api.atlascloud.ai/public/v1/balance").ok()?;
+        let url = if self.managed_atlas() {
+            Self::managed_url("balance").ok()?
+        } else {
+            reqwest::Url::parse("https://api.atlascloud.ai/public/v1/balance").ok()?
+        };
         #[cfg(test)]
         let url = self.test_origin.as_ref()?.join(url.path()).ok()?;
         let response = self
@@ -434,9 +438,25 @@ impl DirectProvider {
             cached.as_ref().expect("just set").1.as_str()
         ))
     }
+    // A managed ticket is never an Atlas credential. Its destination is fixed,
+    // independent of coordinator URLs or values supplied with an assignment.
+    fn managed_atlas(&self) -> bool {
+        self.keys.get("atlascloud").is_some_and(|k| k.starts_with("attelier_managed_v1_"))
+    }
+    fn managed_url(suffix: &str) -> Result<reqwest::Url> {
+        reqwest::Url::parse(&format!("https://api-miner-shadow.attelier.ai/hippius/v1/{suffix}"))
+            .map_err(|_| Error::Protocol("invalid_managed_url"))
+    }
     fn endpoint(&self, provider: &str, model: &str, modality: &str) -> Result<reqwest::Url> {
         if !Self::approved_model(provider, model) {
             return Err(Error::Protocol("provider_model_not_approved"));
+        }
+        if provider == "atlascloud" && self.managed_atlas() {
+            return match (model, modality) {
+                ("kwaivgi/kling-v3.0-std/text-to-video", "text-to-video") => Self::managed_url("generateVideo"),
+                ("kwaivgi/kling-image-v4.0/text-to-image", "text-to-image") => Self::managed_url("generateImage"),
+                _ => Err(Error::Protocol("managed_model_not_approved")),
+            };
         }
         #[cfg(test)]
         if let Some(origin) = &self.test_origin {
@@ -480,6 +500,14 @@ impl DirectProvider {
                 }
             })
             .collect();
+        if a.provider == "atlascloud" && self.managed_atlas() {
+            if reference.is_empty() || reference.len() > 160
+                || !reference.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            {
+                return Err(Error::Protocol("provider_reference_invalid"));
+            }
+            return Self::managed_url(&format!("prediction/{reference}"));
+        }
         #[cfg(test)]
         if let Some(origin) = &self.test_origin {
             return origin
@@ -1564,4 +1592,16 @@ impl Provider for DirectProvider {
             ));
         }
     }
+}
+
+#[test]
+fn managed_atlas_is_opt_in_and_restricts_models() {
+    let mut p = DirectProvider::fixture("http://localhost/", "atlascloud");
+    let video = "kwaivgi/kling-v3.0-std/text-to-video";
+    assert!(!p.managed_atlas());
+    p.keys.insert("atlascloud".into(), zeroize::Zeroizing::new("attelier_managed_v1_fixture".into()));
+    assert_eq!(p.endpoint("atlascloud", video, "text-to-video").unwrap().as_str(),
+        "https://api-miner-shadow.attelier.ai/hippius/v1/generateVideo");
+    assert!(p.endpoint("atlascloud", video, "image-to-video").is_err());
+    assert!(p.endpoint("atlascloud", "alibaba/wan-3.0/image-to-video", "image-to-video").is_err());
 }
