@@ -55,7 +55,12 @@ impl Coordinator {
         })
     }
     #[cfg(test)]
-    pub(crate) fn test_new(base: &str, worker_id: String, miner_id: String, keys: Keys) -> Result<Self> {
+    pub(crate) fn test_new(
+        base: &str,
+        worker_id: String,
+        miner_id: String,
+        keys: Keys,
+    ) -> Result<Self> {
         Ok(Self {
             base: reqwest::Url::parse(base).map_err(|_| Error::Protocol("coordinator_url"))?,
             client: reqwest::blocking::Client::builder()
@@ -176,7 +181,11 @@ impl Coordinator {
     /// Signed keepalive for long-running video jobs when dynamic offers are not
     /// being renewed on this tick (for example static-offer or draining workers).
     pub fn heartbeat(&self) -> Result<Value> {
-        self.post("v1/api-miners/heartbeat", "heartbeat", serde_json::json!({}))
+        self.post(
+            "v1/api-miners/heartbeat",
+            "heartbeat",
+            serde_json::json!({}),
+        )
     }
     pub fn recover(&self, hint: &Assignment) -> Result<Value> {
         self.post(
@@ -192,11 +201,11 @@ impl Coordinator {
             "recover",
             serde_json::json!({"pending":true}),
         )?;
-        let envelope: EncryptedAssignment = serde_json::from_value(reply["encryptedPending"].clone())?;
-        let index = self.keys.decrypt_assignment(
-            &envelope,
-            &format!("attelier/pending/v1:{session}"),
-        )?;
+        let envelope: EncryptedAssignment =
+            serde_json::from_value(reply["encryptedPending"].clone())?;
+        let index = self
+            .keys
+            .decrypt_assignment(&envelope, &format!("attelier/pending/v1:{session}"))?;
         let hints = index["hints"]
             .as_array()
             .filter(|items| items.len() <= 32)

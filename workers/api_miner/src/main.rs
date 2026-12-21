@@ -192,6 +192,7 @@ impl ProcessLock {
             .read(true)
             .write(true)
             .create(true)
+            .truncate(false) // Only rewrite the PID after acquiring the lock.
             .open(&path)?;
         file.try_lock_exclusive()
             .map_err(|_| "worker_already_running")?;
@@ -209,7 +210,7 @@ impl ProcessLock {
 }
 impl Drop for ProcessLock {
     fn drop(&mut self) {
-        let _ = self.0.unlock();
+        let _ = FileExt::unlock(&self.0);
     }
 }
 
@@ -255,9 +256,9 @@ fn set_pause(root: &Path, paused: bool) -> Result<(), Box<dyn std::error::Error>
 }
 
 fn attest(
-    root: &PathBuf,
-    state: &PathBuf,
-    key: &PathBuf,
+    root: &Path,
+    state: &Path,
+    key: &Path,
     runtime: &Keys,
 ) -> Result<Option<zeroize::Zeroizing<String>>, Box<dyn std::error::Error>> {
     let coordinator =
@@ -285,16 +286,16 @@ fn attest(
         root.join("attestation.json"),
         serde_json::to_vec(&attestation)?,
     )?;
-    let mut current = DurableState::load(&state)?;
+    let mut current = DurableState::load(state)?;
     current.session_id = Some(session_id);
-    current.save(&state)?;
+    current.save(state)?;
     println!("attestation=verified expiresAt={}", attestation.expires_at);
     Ok(provision)
 }
 
 /// Emits public evidence only. The CVM bootstrap transports it to the private
 /// enrollment collector; the worker neither self-verifies nor self-admits.
-fn enrollment(key: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
+fn enrollment(key: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let challenge = env::var("ATTELIER_ENROLLMENT_CHALLENGE")
         .map_err(|_| "ATTELIER_ENROLLMENT_CHALLENGE is required")?;
     let worker_id = env::var("ATTELIER_WORKER_ID").map_err(|_| "ATTELIER_WORKER_ID is required")?;
@@ -409,9 +410,10 @@ fn publish_offers(
     Ok(now)
 }
 
+#[allow(clippy::too_many_arguments)] // Keep the runtime credentials borrowed for a single iteration.
 fn run_once(
-    root: &PathBuf,
-    state: &PathBuf,
+    root: &Path,
+    state: &Path,
     runtime: &Keys,
     provision: Option<&zeroize::Zeroizing<String>>,
     recover_runtime: bool,
@@ -547,7 +549,9 @@ fn direct_provider_from_env() -> Result<DirectProvider, Box<dyn std::error::Erro
 
 const DEFAULT_KEEPALIVE_INTERVAL_SECS: u64 = 45;
 
-fn parse_keepalive_interval_secs(raw: Option<&str>) -> Result<Duration, Box<dyn std::error::Error>> {
+fn parse_keepalive_interval_secs(
+    raw: Option<&str>,
+) -> Result<Duration, Box<dyn std::error::Error>> {
     match raw.map(str::trim).filter(|s| !s.is_empty()) {
         Some(value) => {
             let secs: u64 = value
@@ -618,7 +622,8 @@ fn offers_from_config(raw: &str) -> Result<Vec<Offer>, Box<dyn std::error::Error
             !map.is_empty()
                 && map.len() <= 30
                 && map.iter().all(|(k, v)| {
-                    k.parse::<u8>().is_ok_and(|d| (1..=30).contains(&d) && k == &d.to_string())
+                    k.parse::<u8>()
+                        .is_ok_and(|d| (1..=30).contains(&d) && k == &d.to_string())
                         && (1..=MAX_JS_SAFE_INT).contains(v)
                 })
         });
@@ -636,7 +641,11 @@ fn offers_from_config(raw: &str) -> Result<Vec<Offer>, Box<dyn std::error::Error
             || (offer.quote_microusd_per_second.is_some() && !per_sec_ok)
             || (offer.quotes_by_duration.is_some() && !by_dur_ok)
             || !(flat_ok || per_sec_ok || by_dur_ok)
-            || !seen.insert((offer.provider.as_deref().unwrap_or(""), &offer.model, &offer.modality))
+            || !seen.insert((
+                offer.provider.as_deref().unwrap_or(""),
+                &offer.model,
+                &offer.modality,
+            ))
         {
             return Err("invalid or duplicate miner offer".into());
         }

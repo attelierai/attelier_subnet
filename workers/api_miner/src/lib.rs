@@ -15,9 +15,7 @@ pub use coordinator::Coordinator;
 pub use crypto::{
     canonical, now_ms, sha256, verify, verify_canonical, ControlKey, EncryptedAssignment, Keys,
 };
-pub use phala::{
-    attestation_report_data_v2, enrollment_evidence, phala_quote, phala_vm_config,
-};
+pub use phala::{attestation_report_data_v2, enrollment_evidence, phala_quote, phala_vm_config};
 pub use protocol::{
     pause_requested, AcceptedAttempt, Assignment, AssignmentInput, Attestation, DurableState,
     Receipt, TerminalFailure,
@@ -73,16 +71,16 @@ mod tests {
     use serde_json::Value;
     use sha2::{Digest, Sha256};
     use std::fs;
-    use std::sync::Mutex;
-    use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
     #[cfg(unix)]
     use std::os::unix::net::UnixListener;
+    use std::sync::Mutex;
     use std::{
         io::{Read, Write},
         net::TcpListener,
         thread,
     };
     use tempfile::tempdir;
+    use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
     struct Fake;
     impl Provider for Fake {
         fn submit(&self, _: &Assignment) -> Result<ProviderSubmission> {
@@ -1295,23 +1293,39 @@ mod tests {
             .unwrap();
         let (keys, coordinator, attestation) = if restart {
             let assignment = coordinator.claim().unwrap().unwrap();
-            coordinator.start(&assignment, "fixture-provider", &sha256(b"fixture-response")).unwrap();
+            coordinator
+                .start(
+                    &assignment,
+                    "fixture-provider",
+                    &sha256(b"fixture-response"),
+                )
+                .unwrap();
             std::fs::remove_file(&state).unwrap();
             let fresh = Coordinator::test_new(
                 ready["url"].as_str().unwrap(),
                 assignment.worker_id,
                 assignment.miner_id,
                 next.clone(),
-            ).unwrap();
+            )
+            .unwrap();
             let challenge = fresh.challenge(&control).unwrap();
             let data = attestation_report_data_v2(
-                &challenge, &control.public(), &next.public(), &next.encryption_public(),
-            ).unwrap();
+                &challenge,
+                &control.public(),
+                &next.public(),
+                &next.encryption_public(),
+            )
+            .unwrap();
             let (new_attestation, session, grant) = fresh
                 .attest_with_provision(&control, &challenge, &data, &quote)
                 .unwrap();
             assert!(grant.is_none());
-            DurableState { session_id: Some(session.clone()), ..Default::default() }.save(&state).unwrap();
+            DurableState {
+                session_id: Some(session.clone()),
+                ..Default::default()
+            }
+            .save(&state)
+            .unwrap();
             (next, fresh.with_session(session), new_attestation)
         } else {
             (keys, coordinator, attestation)
@@ -1319,7 +1333,10 @@ mod tests {
         struct Media(Vec<u8>);
         impl Provider for Media {
             fn submit(&self, _: &Assignment) -> Result<ProviderSubmission> {
-                assert_ne!(std::env::var("ATTELIER_TEST_APP_RESTART").as_deref(), Ok("1"));
+                assert_ne!(
+                    std::env::var("ATTELIER_TEST_APP_RESTART").as_deref(),
+                    Ok("1")
+                );
                 Ok(ProviderSubmission {
                     reference: "fixture-provider".into(),
                     response: b"fixture-response".to_vec(),
@@ -1340,7 +1357,13 @@ mod tests {
         };
         if restart {
             worker.recover_app_runtime(&coordinator).unwrap();
-            assert_eq!(DurableState::load(&worker.state_path).unwrap().accepted.len(), 1);
+            assert_eq!(
+                DurableState::load(&worker.state_path)
+                    .unwrap()
+                    .accepted
+                    .len(),
+                1
+            );
         }
         assert!(worker.run_once(&coordinator).unwrap());
         let line = lines.next().unwrap().unwrap();
@@ -1422,9 +1445,13 @@ mod tests {
         }
         .save(&state_path)
         .unwrap();
-        let coordinator =
-            Coordinator::test_new(&format!("http://{address}/"), "w1".into(), "m1".into(), keys.clone())
-                .unwrap();
+        let coordinator = Coordinator::test_new(
+            &format!("http://{address}/"),
+            "w1".into(),
+            "m1".into(),
+            keys.clone(),
+        )
+        .unwrap();
         struct ParallelProvider {
             in_flight: AtomicUsize,
             peak: AtomicUsize,
@@ -1467,27 +1494,48 @@ mod tests {
         assert_eq!(worker.provider.peak.load(Ordering::SeqCst), 2);
         let final_state = DurableState::load(&state_path).unwrap();
         assert_eq!(final_state.accepted.len(), 2);
-        assert!(final_state.accepted.values().all(|row| row.state == "completed"));
+        assert!(final_state
+            .accepted
+            .values()
+            .all(|row| row.state == "completed"));
     }
 
     #[test]
     fn frontier_video_and_image_models_map_exact_fal_apps_and_payloads() {
         let fal = DirectProvider::fixture("http://127.0.0.1:1/", "fal");
         let app_cases = [
-            ("bytedance/seedance-2.0/text-to-video", "bytedance/seedance-2.0"),
-            ("bytedance/seedance-2.0/image-to-video", "bytedance/seedance-2.0"),
-            ("bytedance/seedance-2.0/fast/text-to-video", "bytedance/seedance-2.0"),
+            (
+                "bytedance/seedance-2.0/text-to-video",
+                "bytedance/seedance-2.0",
+            ),
+            (
+                "bytedance/seedance-2.0/image-to-video",
+                "bytedance/seedance-2.0",
+            ),
+            (
+                "bytedance/seedance-2.0/fast/text-to-video",
+                "bytedance/seedance-2.0",
+            ),
             ("minimax/h3-max/text-to-video", "minimax/h3-max"),
             ("alibaba/wan-3.0/text-to-video", "alibaba/wan-3.0"),
-            ("blackforestlabs/flux-3-max/text-to-video", "blackforestlabs/flux-3-max"),
-            ("blackforestlabs/flux-3-max/image-to-video", "blackforestlabs/flux-3-max"),
+            (
+                "blackforestlabs/flux-3-max/text-to-video",
+                "blackforestlabs/flux-3-max",
+            ),
+            (
+                "blackforestlabs/flux-3-max/image-to-video",
+                "blackforestlabs/flux-3-max",
+            ),
             ("fal-ai/nano-banana-pro", "fal-ai/nano-banana-pro"),
             ("fal-ai/nano-banana-pro/edit", "fal-ai/nano-banana-pro"),
             ("google/nano-banana-2.1", "google/nano-banana-2.1"),
             ("google/nano-banana-2.1/edit", "google/nano-banana-2.1"),
             ("fal-ai/flux-2/flash", "fal-ai/flux-2"),
             ("fal-ai/flux-2/flash/edit", "fal-ai/flux-2"),
-            ("bytedance/seedream/v5/lite/text-to-image", "bytedance/seedream"),
+            (
+                "bytedance/seedream/v5/lite/text-to-image",
+                "bytedance/seedream",
+            ),
             ("bytedance/seedream/v5/lite/edit", "bytedance/seedream"),
         ];
         for (model, expected_app) in app_cases {
@@ -1523,7 +1571,8 @@ mod tests {
         banana.provider = "fal".into();
         banana.model = "google/nano-banana-2.1".into();
         banana.modality = "text-to-image".into();
-        banana.request = serde_json::json!({"prompt":"neon atelier","aspectRatio":"16:9","resolution":"2K"});
+        banana.request =
+            serde_json::json!({"prompt":"neon atelier","aspectRatio":"16:9","resolution":"2K"});
         banana.request_hash = sha256(&canonical(&banana.request).unwrap());
         banana.validate("worker", "miner").unwrap();
         let banana_body = fal.payload(&banana).unwrap();
@@ -1540,7 +1589,8 @@ mod tests {
             sha256: sha256(b"png"),
             bytes_base64: B64.encode(b"png"),
         }];
-        banana_edit.request = serde_json::json!({"prompt":"add rain","resolution":"1K","imageId":"img-1"});
+        banana_edit.request =
+            serde_json::json!({"prompt":"add rain","resolution":"1K","imageId":"img-1"});
         banana_edit.request_hash = sha256(&canonical(&banana_edit.request).unwrap());
         banana_edit.validate("worker", "miner").unwrap();
         let edit_body = fal.payload(&banana_edit).unwrap();
@@ -1666,7 +1716,8 @@ mod tests {
         kling_img.provider = "atlascloud".into();
         kling_img.model = "kwaivgi/kling-image-v4.0/text-to-image".into();
         kling_img.modality = "text-to-image".into();
-        kling_img.request = serde_json::json!({"prompt":"studio bottle","aspectRatio":"1:1","resolution":"2k"});
+        kling_img.request =
+            serde_json::json!({"prompt":"studio bottle","aspectRatio":"1:1","resolution":"2k"});
         kling_img.request_hash = sha256(&canonical(&kling_img.request).unwrap());
         let img_body = atlas.payload(&kling_img).unwrap();
         assert_eq!(img_body["resolution"], "2k");
@@ -1678,10 +1729,13 @@ mod tests {
             let mut seedance = assignment();
             seedance.provider = "atlascloud".into();
             seedance.model = format!("bytedance/seedance-{version}/text-to-video");
-            assert_eq!(atlas.payload(&seedance).unwrap(), serde_json::json!({
-                "model": seedance.model, "prompt": "test", "duration": 5,
-                "ratio": "16:9", "resolution": "720p", "generate_audio": true
-            }));
+            assert_eq!(
+                atlas.payload(&seedance).unwrap(),
+                serde_json::json!({
+                    "model": seedance.model, "prompt": "test", "duration": 5,
+                    "ratio": "16:9", "resolution": "720p", "generate_audio": true
+                })
+            );
             let sub = atlas.submit(&seedance).unwrap();
             assert_eq!(atlas.collect(&seedance, &sub).unwrap(), b"atlas-media");
             seedance.request["aspectRatio"] = serde_json::json!("adaptive");
@@ -1728,7 +1782,9 @@ mod tests {
                 let n = s.read(&mut raw).unwrap();
                 let req = String::from_utf8_lossy(&raw[..n]);
                 let body = if req.contains("/kie/upload") {
-                    format!(r#"{{"code":200,"data":{{"downloadUrl":"http://{address}/kie-up.png"}}}}"#)
+                    format!(
+                        r#"{{"code":200,"data":{{"downloadUrl":"http://{address}/kie-up.png"}}}}"#
+                    )
                 } else if req.contains("/kie/submit") {
                     assert!(req.contains("kie-up.png") || req.contains("nano-banana-2-1"));
                     r#"{"code":200,"data":{"taskId":"kie-task-1"}}"#.into()
@@ -1739,7 +1795,9 @@ mod tests {
                 } else if req.contains("/higgsfield/submit") {
                     r#"{"request_id":"hf-task-1"}"#.into()
                 } else if req.contains("/higgsfield/status/hf-task-1") {
-                    format!(r#"{{"status":"completed","images":[{{"url":"http://{address}/output/hf"}}]}}"#)
+                    format!(
+                        r#"{{"status":"completed","images":[{{"url":"http://{address}/output/hf"}}]}}"#
+                    )
                 } else if req.contains("/byteplus/submit") {
                     r#"{"id":"bp-task-1"}"#.into()
                 } else if req.contains("/output/") {
@@ -1782,7 +1840,8 @@ mod tests {
             sha256: sha256(b"png"),
             bytes_base64: B64.encode(b"png"),
         }];
-        kie_a.request = serde_json::json!({"prompt":"make brighter","resolution":"1K","imageId":"ref-1"});
+        kie_a.request =
+            serde_json::json!({"prompt":"make brighter","resolution":"1K","imageId":"ref-1"});
         kie_a.request_hash = sha256(&canonical(&kie_a.request).unwrap());
         let kie_sub = multi.submit(&kie_a).unwrap();
         assert_eq!(kie_sub.reference, "kie-task-1");
@@ -2036,7 +2095,8 @@ mod tests {
         let mut kling3_t2v = assignment();
         kling3_t2v.provider = "atlascloud".into();
         kling3_t2v.model = "kwaivgi/kling-v3.0-std/text-to-video".into();
-        kling3_t2v.request = serde_json::json!({"prompt":"kling3 scene","duration":12,"aspectRatio":"9:16"});
+        kling3_t2v.request =
+            serde_json::json!({"prompt":"kling3 scene","duration":12,"aspectRatio":"9:16"});
         kling3_t2v.request_hash = sha256(&canonical(&kling3_t2v.request).unwrap());
         let k3_body = atlas.payload(&kling3_t2v).unwrap();
         assert_eq!(k3_body["model"], "kwaivgi/kling-v3.0-std/text-to-video");
@@ -2076,17 +2136,22 @@ mod tests {
         kling3_i2v.model = "kwaivgi/kling-v3.0-std/image-to-video".into();
         kling3_i2v.modality = "image-to-video".into();
         kling3_i2v.inputs = vec![sample_input.clone()];
-        kling3_i2v.request = serde_json::json!({"prompt":"animate frame","duration":5,"imageId":"frame-1"});
+        kling3_i2v.request =
+            serde_json::json!({"prompt":"animate frame","duration":5,"imageId":"frame-1"});
         kling3_i2v.request_hash = sha256(&canonical(&kling3_i2v.request).unwrap());
         let k3_i2v_body = atlas.payload(&kling3_i2v).unwrap();
         assert_eq!(k3_i2v_body["sound"], true);
-        assert!(k3_i2v_body["image"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        assert!(k3_i2v_body["image"]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
 
         // 3. MiniMax H3 Developer T2V keeps 21:9/3:4 ratios; I2V accepts 480p/768p & duration 4..15 + stages uploadMedia
         let mut h3_t2v = assignment();
         h3_t2v.provider = "atlascloud".into();
         h3_t2v.model = "minimax/h3-developer/text-to-video".into();
-        h3_t2v.request = serde_json::json!({"prompt":"wide film","duration":5,"aspectRatio":"21:9"});
+        h3_t2v.request =
+            serde_json::json!({"prompt":"wide film","duration":5,"aspectRatio":"21:9"});
         assert_eq!(atlas.payload(&h3_t2v).unwrap()["ratio"], "21:9");
 
         let mut h3_i2v = assignment();

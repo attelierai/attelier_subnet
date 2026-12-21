@@ -61,7 +61,9 @@ pub struct ControlKey {
 }
 impl ControlKey {
     pub fn from_seed(seed: &[u8; 32]) -> Self {
-        Self { signing: SigningKey::from_bytes(seed) }
+        Self {
+            signing: SigningKey::from_bytes(seed),
+        }
     }
 
     pub fn load_or_create(path: &Path) -> Result<Self> {

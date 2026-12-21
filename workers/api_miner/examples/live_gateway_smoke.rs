@@ -25,13 +25,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let provider = DirectProvider::from_env_auto()?;
-    println!("enabled_providers={}", provider.enabled_providers().join(","));
+    println!(
+        "enabled_providers={}",
+        provider.enabled_providers().join(",")
+    );
 
     let runtime = Keys::fresh();
     let control = if coordinator_url.starts_with("http://127.0.0.1") {
-        Coordinator::new_loopback(&coordinator_url, worker_id.clone(), miner_id.clone(), runtime.clone())?
+        Coordinator::new_loopback(
+            &coordinator_url,
+            worker_id.clone(),
+            miner_id.clone(),
+            runtime.clone(),
+        )?
     } else {
-        Coordinator::new(&coordinator_url, worker_id.clone(), miner_id.clone(), runtime.clone())?
+        Coordinator::new(
+            &coordinator_url,
+            worker_id.clone(),
+            miner_id.clone(),
+            runtime.clone(),
+        )?
     };
     let nonce = control.challenge(&control_key)?;
     let report_data = attestation_report_data_v2(

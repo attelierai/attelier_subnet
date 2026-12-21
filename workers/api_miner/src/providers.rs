@@ -311,8 +311,8 @@ impl DirectProvider {
                     keys.insert(provider.to_owned(), secret.clone());
                     continue;
                 }
-                let variable = Self::key_env_var(provider)
-                    .ok_or(Error::Protocol("unsupported_provider"))?;
+                let variable =
+                    Self::key_env_var(provider).ok_or(Error::Protocol("unsupported_provider"))?;
                 let key = provider_setting(variable)
                     .map_err(|_| Error::Protocol("provider_key_unavailable"))?;
                 if key.trim().is_empty() {
@@ -441,11 +441,15 @@ impl DirectProvider {
     // A managed ticket is never an Atlas credential. Its destination is fixed,
     // independent of coordinator URLs or values supplied with an assignment.
     fn managed_atlas(&self) -> bool {
-        self.keys.get("atlascloud").is_some_and(|k| k.starts_with("attelier_managed_v1_"))
+        self.keys
+            .get("atlascloud")
+            .is_some_and(|k| k.starts_with("attelier_managed_v1_"))
     }
     fn managed_url(suffix: &str) -> Result<reqwest::Url> {
-        reqwest::Url::parse(&format!("https://api-miner-shadow.attelier.ai/hippius/v1/{suffix}"))
-            .map_err(|_| Error::Protocol("invalid_managed_url"))
+        reqwest::Url::parse(&format!(
+            "https://api-miner-shadow.attelier.ai/hippius/v1/{suffix}"
+        ))
+        .map_err(|_| Error::Protocol("invalid_managed_url"))
     }
     fn endpoint(&self, provider: &str, model: &str, modality: &str) -> Result<reqwest::Url> {
         if !Self::approved_model(provider, model) {
@@ -453,8 +457,12 @@ impl DirectProvider {
         }
         if provider == "atlascloud" && self.managed_atlas() {
             return match (model, modality) {
-                ("kwaivgi/kling-v3.0-std/text-to-video", "text-to-video") => Self::managed_url("generateVideo"),
-                ("kwaivgi/kling-image-v4.0/text-to-image", "text-to-image") => Self::managed_url("generateImage"),
+                ("kwaivgi/kling-v3.0-std/text-to-video", "text-to-video") => {
+                    Self::managed_url("generateVideo")
+                }
+                ("kwaivgi/kling-image-v4.0/text-to-image", "text-to-image") => {
+                    Self::managed_url("generateImage")
+                }
                 _ => Err(Error::Protocol("managed_model_not_approved")),
             };
         }
@@ -480,14 +488,22 @@ impl DirectProvider {
         reqwest::Url::parse(endpoint).map_err(|_| Error::Protocol("provider_endpoint"))
     }
     fn reference(value: &Value) -> Option<String> {
-        ["/id", "/task_id", "/data/id", "/data/taskId", "/data/task_id", "/name", "/request_id"]
-            .iter()
-            .find_map(|path| {
-                value
-                    .pointer(path)
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
+        [
+            "/id",
+            "/task_id",
+            "/data/id",
+            "/data/taskId",
+            "/data/task_id",
+            "/name",
+            "/request_id",
+        ]
+        .iter()
+        .find_map(|path| {
+            value
+                .pointer(path)
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
     }
     fn status_url(&self, a: &Assignment, reference: &str) -> Result<reqwest::Url> {
         let encoded: String = reference
@@ -501,8 +517,11 @@ impl DirectProvider {
             })
             .collect();
         if a.provider == "atlascloud" && self.managed_atlas() {
-            if reference.is_empty() || reference.len() > 160
-                || !reference.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            if reference.is_empty()
+                || reference.len() > 160
+                || !reference
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
             {
                 return Err(Error::Protocol("provider_reference_invalid"));
             }
@@ -532,7 +551,11 @@ impl DirectProvider {
     pub(crate) fn payload(&self, a: &Assignment) -> Result<Value> {
         self.payload_with_image_url(a, None)
     }
-    fn payload_with_image_url(&self, a: &Assignment, uploaded_image_url: Option<&str>) -> Result<Value> {
+    fn payload_with_image_url(
+        &self,
+        a: &Assignment,
+        uploaded_image_url: Option<&str>,
+    ) -> Result<Value> {
         let object = a
             .request
             .as_object()
@@ -591,22 +614,25 @@ impl DirectProvider {
             |input: &AssignmentInput| format!("data:{};base64,{}", input.mime, input.bytes_base64);
 
         if is_image_output {
-            let img_aspect = object.get("aspectRatio").and_then(Value::as_str).filter(|v| {
-                matches!(
-                    *v,
-                    "auto"
-                        | "21:9"
-                        | "16:9"
-                        | "3:2"
-                        | "4:3"
-                        | "5:4"
-                        | "1:1"
-                        | "4:5"
-                        | "3:4"
-                        | "2:3"
-                        | "9:16"
-                )
-            });
+            let img_aspect = object
+                .get("aspectRatio")
+                .and_then(Value::as_str)
+                .filter(|v| {
+                    matches!(
+                        *v,
+                        "auto"
+                            | "21:9"
+                            | "16:9"
+                            | "3:2"
+                            | "4:3"
+                            | "5:4"
+                            | "1:1"
+                            | "4:5"
+                            | "3:4"
+                            | "2:3"
+                            | "9:16"
+                    )
+                });
             let img_size = object.get("imageSize").and_then(Value::as_str).filter(|v| {
                 matches!(
                     *v,
@@ -619,92 +645,94 @@ impl DirectProvider {
                 )
             });
             let img_res = object.get("resolution").and_then(Value::as_str);
-            return Ok(match (a.provider.as_str(), a.model.as_str(), a.modality.as_str()) {
-                ("atlascloud", "kwaivgi/kling-image-v4.0/text-to-image", "text-to-image") => {
-                    let resolution = match img_res.unwrap_or("2k") {
-                        "2k" | "4k" => img_res.unwrap_or("2k"),
-                        _ => return Err(Error::Protocol("provider_request_unsupported")),
-                    };
-                    serde_json::json!({"model":a.model,"prompt":prompt,"resolution":resolution,"num_images":1,"aspect_ratio":img_aspect.unwrap_or("auto")})
-                }
-                ("atlascloud", "kwaivgi/kling-image-v4.0/text-to-image", "image-to-image") => {
-                    let resolution = match img_res.unwrap_or("2k") {
-                        "2k" | "4k" => img_res.unwrap_or("2k"),
-                        _ => return Err(Error::Protocol("provider_request_unsupported")),
-                    };
-                    let input = image()?;
-                    serde_json::json!({"model":a.model,"prompt":prompt,"resolution":resolution,"num_images":1,"aspect_ratio":img_aspect.unwrap_or("auto"),"reference_images":[data_uri(input)]})
-                }
-                ("fal", "fal-ai/nano-banana-pro", "text-to-image") => {
-                    let resolution = match img_res.unwrap_or("1K") {
-                        "1K" | "2K" | "4K" => img_res.unwrap_or("1K"),
-                        _ => return Err(Error::Protocol("provider_request_unsupported")),
-                    };
-                    serde_json::json!({"prompt":prompt,"num_images":1,"aspect_ratio":img_aspect.unwrap_or("16:9"),"resolution":resolution,"output_format":"png","safety_tolerance":"4","enable_web_search":false,"limit_generations":true})
-                }
-                ("fal", "fal-ai/nano-banana-pro/edit", "image-to-image") => {
-                    let resolution = match img_res.unwrap_or("1K") {
-                        "1K" | "2K" | "4K" => img_res.unwrap_or("1K"),
-                        _ => return Err(Error::Protocol("provider_request_unsupported")),
-                    };
-                    let input = image()?;
-                    serde_json::json!({"prompt":prompt,"num_images":1,"aspect_ratio":img_aspect.unwrap_or("auto"),"resolution":resolution,"output_format":"png","safety_tolerance":"4","enable_web_search":false,"limit_generations":true,"image_urls":[data_uri(input)]})
-                }
-                ("fal", "google/nano-banana-2.1", "text-to-image") => {
-                    let resolution = match img_res.unwrap_or("1K") {
-                        "1K" | "2K" | "4K" => img_res.unwrap_or("1K"),
-                        _ => return Err(Error::Protocol("provider_request_unsupported")),
-                    };
-                    serde_json::json!({"prompt":prompt,"num_images":1,"aspect_ratio":img_aspect.unwrap_or("auto"),"resolution":resolution,"output_format":"png","safety_tolerance":"4","enable_web_search":false,"limit_generations":true,"thinking_level":"medium"})
-                }
-                ("fal", "google/nano-banana-2.1/edit", "image-to-image") => {
-                    let resolution = match img_res.unwrap_or("1K") {
-                        "1K" | "2K" | "4K" => img_res.unwrap_or("1K"),
-                        _ => return Err(Error::Protocol("provider_request_unsupported")),
-                    };
-                    let input = image()?;
-                    serde_json::json!({"prompt":prompt,"num_images":1,"aspect_ratio":img_aspect.unwrap_or("auto"),"resolution":resolution,"output_format":"png","safety_tolerance":"4","enable_web_search":false,"limit_generations":true,"thinking_level":"medium","image_urls":[data_uri(input)]})
-                }
-                ("fal", "fal-ai/flux-2/flash", "text-to-image") => {
-                    serde_json::json!({"prompt":prompt,"guidance_scale":2.5,"image_size":img_size.unwrap_or("landscape_4_3"),"num_images":1,"enable_prompt_expansion":false,"enable_safety_checker":true,"output_format":"png"})
-                }
-                ("fal", "fal-ai/flux-2/flash/edit", "image-to-image") => {
-                    let input = image()?;
-                    serde_json::json!({"prompt":prompt,"guidance_scale":2.5,"image_size":img_size.unwrap_or("square_hd"),"num_images":1,"enable_prompt_expansion":false,"enable_safety_checker":true,"output_format":"png","image_urls":[data_uri(input)]})
-                }
-                ("fal", "bytedance/seedream/v5/lite/text-to-image", "text-to-image") => {
-                    serde_json::json!({"prompt":prompt,"image_size":"auto_2K","num_images":1,"output_format":"png","enable_safety_checker":true})
-                }
-                ("fal", "bytedance/seedream/v5/lite/edit", "image-to-image") => {
-                    let input = image()?;
-                    serde_json::json!({"prompt":prompt,"image_size":"auto_2K","num_images":1,"output_format":"png","enable_safety_checker":true,"image_urls":[data_uri(input)]})
-                }
-                ("kie", "nano-banana-pro" | "nano-banana-2-1", "text-to-image") => {
-                    let resolution = match img_res.unwrap_or("1K") {
-                        "1K" | "2K" | "4K" => img_res.unwrap_or("1K"),
-                        _ => return Err(Error::Protocol("provider_request_unsupported")),
-                    };
-                    serde_json::json!({"model":a.model,"input":{"prompt":prompt,"image_input":[],"aspect_ratio":img_aspect.unwrap_or("auto"),"resolution":resolution,"output_format":"png"}})
-                }
-                ("kie", "nano-banana-pro" | "nano-banana-2-1", "image-to-image") => {
-                    let resolution = match img_res.unwrap_or("1K") {
-                        "1K" | "2K" | "4K" => img_res.unwrap_or("1K"),
-                        _ => return Err(Error::Protocol("provider_request_unsupported")),
-                    };
-                    let input = image()?;
-                    let ref_url = uploaded_image_url
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| data_uri(input));
-                    serde_json::json!({"model":a.model,"input":{"prompt":prompt,"image_input":[ref_url],"aspect_ratio":img_aspect.unwrap_or("auto"),"resolution":resolution,"output_format":"png"}})
-                }
-                ("higgsfield", "ideogram/v4.0", "text-to-image") => {
-                    serde_json::json!({"prompt":prompt,"aspect_ratio":img_aspect.unwrap_or("1:1"),"rendering_speed":"DEFAULT"})
-                }
-                ("higgsfield", "recraft/v4.1/text-to-image", "text-to-image") => {
-                    serde_json::json!({"prompt":prompt,"aspect_ratio":img_aspect.unwrap_or("1:1"),"resolution":"1k","output_format":"png"})
-                }
-                _ => return Err(Error::Protocol("provider_model_not_approved")),
-            });
+            return Ok(
+                match (a.provider.as_str(), a.model.as_str(), a.modality.as_str()) {
+                    ("atlascloud", "kwaivgi/kling-image-v4.0/text-to-image", "text-to-image") => {
+                        let resolution = match img_res.unwrap_or("2k") {
+                            "2k" | "4k" => img_res.unwrap_or("2k"),
+                            _ => return Err(Error::Protocol("provider_request_unsupported")),
+                        };
+                        serde_json::json!({"model":a.model,"prompt":prompt,"resolution":resolution,"num_images":1,"aspect_ratio":img_aspect.unwrap_or("auto")})
+                    }
+                    ("atlascloud", "kwaivgi/kling-image-v4.0/text-to-image", "image-to-image") => {
+                        let resolution = match img_res.unwrap_or("2k") {
+                            "2k" | "4k" => img_res.unwrap_or("2k"),
+                            _ => return Err(Error::Protocol("provider_request_unsupported")),
+                        };
+                        let input = image()?;
+                        serde_json::json!({"model":a.model,"prompt":prompt,"resolution":resolution,"num_images":1,"aspect_ratio":img_aspect.unwrap_or("auto"),"reference_images":[data_uri(input)]})
+                    }
+                    ("fal", "fal-ai/nano-banana-pro", "text-to-image") => {
+                        let resolution = match img_res.unwrap_or("1K") {
+                            "1K" | "2K" | "4K" => img_res.unwrap_or("1K"),
+                            _ => return Err(Error::Protocol("provider_request_unsupported")),
+                        };
+                        serde_json::json!({"prompt":prompt,"num_images":1,"aspect_ratio":img_aspect.unwrap_or("16:9"),"resolution":resolution,"output_format":"png","safety_tolerance":"4","enable_web_search":false,"limit_generations":true})
+                    }
+                    ("fal", "fal-ai/nano-banana-pro/edit", "image-to-image") => {
+                        let resolution = match img_res.unwrap_or("1K") {
+                            "1K" | "2K" | "4K" => img_res.unwrap_or("1K"),
+                            _ => return Err(Error::Protocol("provider_request_unsupported")),
+                        };
+                        let input = image()?;
+                        serde_json::json!({"prompt":prompt,"num_images":1,"aspect_ratio":img_aspect.unwrap_or("auto"),"resolution":resolution,"output_format":"png","safety_tolerance":"4","enable_web_search":false,"limit_generations":true,"image_urls":[data_uri(input)]})
+                    }
+                    ("fal", "google/nano-banana-2.1", "text-to-image") => {
+                        let resolution = match img_res.unwrap_or("1K") {
+                            "1K" | "2K" | "4K" => img_res.unwrap_or("1K"),
+                            _ => return Err(Error::Protocol("provider_request_unsupported")),
+                        };
+                        serde_json::json!({"prompt":prompt,"num_images":1,"aspect_ratio":img_aspect.unwrap_or("auto"),"resolution":resolution,"output_format":"png","safety_tolerance":"4","enable_web_search":false,"limit_generations":true,"thinking_level":"medium"})
+                    }
+                    ("fal", "google/nano-banana-2.1/edit", "image-to-image") => {
+                        let resolution = match img_res.unwrap_or("1K") {
+                            "1K" | "2K" | "4K" => img_res.unwrap_or("1K"),
+                            _ => return Err(Error::Protocol("provider_request_unsupported")),
+                        };
+                        let input = image()?;
+                        serde_json::json!({"prompt":prompt,"num_images":1,"aspect_ratio":img_aspect.unwrap_or("auto"),"resolution":resolution,"output_format":"png","safety_tolerance":"4","enable_web_search":false,"limit_generations":true,"thinking_level":"medium","image_urls":[data_uri(input)]})
+                    }
+                    ("fal", "fal-ai/flux-2/flash", "text-to-image") => {
+                        serde_json::json!({"prompt":prompt,"guidance_scale":2.5,"image_size":img_size.unwrap_or("landscape_4_3"),"num_images":1,"enable_prompt_expansion":false,"enable_safety_checker":true,"output_format":"png"})
+                    }
+                    ("fal", "fal-ai/flux-2/flash/edit", "image-to-image") => {
+                        let input = image()?;
+                        serde_json::json!({"prompt":prompt,"guidance_scale":2.5,"image_size":img_size.unwrap_or("square_hd"),"num_images":1,"enable_prompt_expansion":false,"enable_safety_checker":true,"output_format":"png","image_urls":[data_uri(input)]})
+                    }
+                    ("fal", "bytedance/seedream/v5/lite/text-to-image", "text-to-image") => {
+                        serde_json::json!({"prompt":prompt,"image_size":"auto_2K","num_images":1,"output_format":"png","enable_safety_checker":true})
+                    }
+                    ("fal", "bytedance/seedream/v5/lite/edit", "image-to-image") => {
+                        let input = image()?;
+                        serde_json::json!({"prompt":prompt,"image_size":"auto_2K","num_images":1,"output_format":"png","enable_safety_checker":true,"image_urls":[data_uri(input)]})
+                    }
+                    ("kie", "nano-banana-pro" | "nano-banana-2-1", "text-to-image") => {
+                        let resolution = match img_res.unwrap_or("1K") {
+                            "1K" | "2K" | "4K" => img_res.unwrap_or("1K"),
+                            _ => return Err(Error::Protocol("provider_request_unsupported")),
+                        };
+                        serde_json::json!({"model":a.model,"input":{"prompt":prompt,"image_input":[],"aspect_ratio":img_aspect.unwrap_or("auto"),"resolution":resolution,"output_format":"png"}})
+                    }
+                    ("kie", "nano-banana-pro" | "nano-banana-2-1", "image-to-image") => {
+                        let resolution = match img_res.unwrap_or("1K") {
+                            "1K" | "2K" | "4K" => img_res.unwrap_or("1K"),
+                            _ => return Err(Error::Protocol("provider_request_unsupported")),
+                        };
+                        let input = image()?;
+                        let ref_url = uploaded_image_url
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| data_uri(input));
+                        serde_json::json!({"model":a.model,"input":{"prompt":prompt,"image_input":[ref_url],"aspect_ratio":img_aspect.unwrap_or("auto"),"resolution":resolution,"output_format":"png"}})
+                    }
+                    ("higgsfield", "ideogram/v4.0", "text-to-image") => {
+                        serde_json::json!({"prompt":prompt,"aspect_ratio":img_aspect.unwrap_or("1:1"),"rendering_speed":"DEFAULT"})
+                    }
+                    ("higgsfield", "recraft/v4.1/text-to-image", "text-to-image") => {
+                        serde_json::json!({"prompt":prompt,"aspect_ratio":img_aspect.unwrap_or("1:1"),"resolution":"1k","output_format":"png"})
+                    }
+                    _ => return Err(Error::Protocol("provider_model_not_approved")),
+                },
+            );
         }
 
         let duration = object
@@ -777,11 +805,20 @@ impl DirectProvider {
                 }
                 serde_json::json!({"instances":[instance],"parameters":{"aspectRatio":aspect,"durationSeconds":duration,"storageUri":format!("gs://{}/attelier-api-miner/",self.google_output_bucket.as_deref().ok_or(Error::Protocol("google_cloud_project_location_or_bucket"))?),"sampleCount":1}})
             }
-            "atlascloud" if matches!(
-                (a.model.as_str(), a.modality.as_str()),
-                ("bytedance/seedance-2.5/text-to-video" | "bytedance/seedance-2.0/text-to-video", "text-to-video")
-                    | ("bytedance/seedance-2.5/image-to-video" | "bytedance/seedance-2.0/image-to-video", "image-to-video")
-            ) => {
+            "atlascloud"
+                if matches!(
+                    (a.model.as_str(), a.modality.as_str()),
+                    (
+                        "bytedance/seedance-2.5/text-to-video"
+                            | "bytedance/seedance-2.0/text-to-video",
+                        "text-to-video"
+                    ) | (
+                        "bytedance/seedance-2.5/image-to-video"
+                            | "bytedance/seedance-2.0/image-to-video",
+                        "image-to-video"
+                    )
+                ) =>
+            {
                 if !matches!(duration, 5 | 10) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
@@ -789,7 +826,9 @@ impl DirectProvider {
                     (true, None) => "adaptive",
                     (true, Some(v)) if v == "adaptive" => "adaptive",
                     (false, None) => "16:9",
-                    (false, Some(_)) => aspect.ok_or(Error::Protocol("provider_request_unsupported"))?,
+                    (false, Some(_)) => {
+                        aspect.ok_or(Error::Protocol("provider_request_unsupported"))?
+                    }
                     _ => return Err(Error::Protocol("provider_request_unsupported")),
                 };
                 let mut body = serde_json::json!({
@@ -797,44 +836,65 @@ impl DirectProvider {
                     "resolution": "720p", "ratio": ratio, "generate_audio": true
                 });
                 if needs_image_input {
-                    body["image"] = Value::String(uploaded_image_url
-                        .ok_or(Error::Protocol("assignment_image_required"))?.to_owned());
+                    body["image"] = Value::String(
+                        uploaded_image_url
+                            .ok_or(Error::Protocol("assignment_image_required"))?
+                            .to_owned(),
+                    );
                 }
                 body
             }
-            "atlascloud" if a.model == "kwaivgi/kling-v3.0-std/text-to-video" && a.modality == "text-to-video" => {
+            "atlascloud"
+                if a.model == "kwaivgi/kling-v3.0-std/text-to-video"
+                    && a.modality == "text-to-video" =>
+            {
                 if !(3..=15).contains(&duration) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
                 serde_json::json!({"model":a.model,"prompt":prompt,"duration":duration,"sound":true,"aspect_ratio":wide_aspect.filter(|v| *v != "auto").unwrap_or("16:9")})
             }
-            "atlascloud" if a.model == "kwaivgi/kling-v3.0-std/image-to-video" && a.modality == "image-to-video" => {
+            "atlascloud"
+                if a.model == "kwaivgi/kling-v3.0-std/image-to-video"
+                    && a.modality == "image-to-video" =>
+            {
                 if !(3..=15).contains(&duration) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
                 let input = image()?;
                 serde_json::json!({"model":a.model,"prompt":prompt,"duration":duration,"sound":true,"image":data_uri(input)})
             }
-            "atlascloud" if a.model == "kwaivgi/kling-v4.0/text-to-video" && a.modality == "text-to-video" => {
+            "atlascloud"
+                if a.model == "kwaivgi/kling-v4.0/text-to-video"
+                    && a.modality == "text-to-video" =>
+            {
                 if !(3..=15).contains(&duration) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
                 serde_json::json!({"model":a.model,"prompt":prompt,"resolution":"1080p","duration":duration,"dynamic_range":"sdr","aspect_ratio":wide_aspect.filter(|v| *v != "auto").unwrap_or("16:9")})
             }
-            "atlascloud" if a.model == "kwaivgi/kling-v4.0/image-to-video" && a.modality == "image-to-video" => {
+            "atlascloud"
+                if a.model == "kwaivgi/kling-v4.0/image-to-video"
+                    && a.modality == "image-to-video" =>
+            {
                 if !(3..=15).contains(&duration) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
                 let input = image()?;
                 serde_json::json!({"model":a.model,"prompt":prompt,"resolution":"1080p","duration":duration,"dynamic_range":"sdr","image":data_uri(input)})
             }
-            "atlascloud" if a.model == "minimax/h3-developer/text-to-video" && a.modality == "text-to-video" => {
+            "atlascloud"
+                if a.model == "minimax/h3-developer/text-to-video"
+                    && a.modality == "text-to-video" =>
+            {
                 if !(5..=15).contains(&duration) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
                 serde_json::json!({"model":a.model,"prompt":prompt,"duration":duration,"resolution":"768P","ratio":atlas_h3_ratio.unwrap_or("16:9"),"prompt_expansion":false})
             }
-            "atlascloud" if a.model == "minimax/h3-developer/image-to-video" && a.modality == "image-to-video" => {
+            "atlascloud"
+                if a.model == "minimax/h3-developer/image-to-video"
+                    && a.modality == "image-to-video" =>
+            {
                 if !(4..=15).contains(&duration) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
@@ -849,7 +909,9 @@ impl DirectProvider {
                     .unwrap_or_else(|| data_uri(input));
                 serde_json::json!({"model":a.model,"prompt":prompt,"duration":duration,"resolution":resolution,"ratio":"adaptive","prompt_expansion":false,"image":ref_url})
             }
-            "atlascloud" if a.model == "alibaba/wan-3.0/text-to-video" && a.modality == "text-to-video" => {
+            "atlascloud"
+                if a.model == "alibaba/wan-3.0/text-to-video" && a.modality == "text-to-video" =>
+            {
                 if !(2..=30).contains(&duration) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
@@ -859,7 +921,10 @@ impl DirectProvider {
                 };
                 serde_json::json!({"model":a.model,"prompt":prompt,"duration":duration,"resolution":resolution,"ratio":atlas_wan_ratio.unwrap_or("16:9"),"audio":true})
             }
-            "atlascloud" if a.model == "alibaba/wan-3.0/image-to-video" && a.modality == "image-to-video" => {
+            "atlascloud"
+                if a.model == "alibaba/wan-3.0/image-to-video"
+                    && a.modality == "image-to-video" =>
+            {
                 if !(2..=30).contains(&duration) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
@@ -891,13 +956,19 @@ impl DirectProvider {
                 serde_json::json!({"model":a.model,"input":{"prompt":prompt,"image_urls":[ref_url],"duration":duration.to_string(),"sound":true,"mode":"std","multi_shots":false}})
             }
             "kie" => return Err(Error::Protocol("provider_model_not_approved")),
-            "higgsfield" if a.model == "bytedance/seedance-2.5/text-to-video" && a.modality == "text-to-video" => {
+            "higgsfield"
+                if a.model == "bytedance/seedance-2.5/text-to-video"
+                    && a.modality == "text-to-video" =>
+            {
                 if !(4..=15).contains(&duration) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
                 serde_json::json!({"prompt":prompt,"duration":duration,"aspect_ratio":wide_aspect.filter(|v| *v != "auto").unwrap_or("16:9"),"resolution":"720p"})
             }
-            "higgsfield" if a.model == "bytedance/seedance-2.0/image-to-video" && a.modality == "image-to-video" => {
+            "higgsfield"
+                if a.model == "bytedance/seedance-2.0/image-to-video"
+                    && a.modality == "image-to-video" =>
+            {
                 if !(4..=15).contains(&duration) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
@@ -907,13 +978,19 @@ impl DirectProvider {
                     .unwrap_or_else(|| data_uri(input));
                 serde_json::json!({"prompt":prompt,"image_url":ref_url,"duration":duration,"resolution":"720p","generate_audio":true})
             }
-            "higgsfield" if a.model == "kling-video/v3.0/std/text-to-video" && a.modality == "text-to-video" => {
+            "higgsfield"
+                if a.model == "kling-video/v3.0/std/text-to-video"
+                    && a.modality == "text-to-video" =>
+            {
                 if !(3..=15).contains(&duration) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
                 serde_json::json!({"prompt":prompt,"duration":duration,"aspect_ratio":wide_aspect.filter(|v| *v != "auto").unwrap_or("16:9"),"resolution":"720p","sound":"on"})
             }
-            "higgsfield" if a.model == "kling-video/v3.0/std/image-to-video" && a.modality == "image-to-video" => {
+            "higgsfield"
+                if a.model == "kling-video/v3.0/std/image-to-video"
+                    && a.modality == "image-to-video" =>
+            {
                 if !(3..=15).contains(&duration) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
@@ -923,7 +1000,10 @@ impl DirectProvider {
                     .unwrap_or_else(|| data_uri(input));
                 serde_json::json!({"prompt":prompt,"image_url":ref_url,"duration":duration,"sound":"on"})
             }
-            "higgsfield" if a.model == "kling-video/v2.5-turbo/standard/image-to-video" && a.modality == "image-to-video" => {
+            "higgsfield"
+                if a.model == "kling-video/v2.5-turbo/standard/image-to-video"
+                    && a.modality == "image-to-video" =>
+            {
                 if !matches!(duration, 5 | 10) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
@@ -933,7 +1013,10 @@ impl DirectProvider {
                     .unwrap_or_else(|| data_uri(input));
                 serde_json::json!({"prompt":prompt,"image_url":ref_url,"duration":duration})
             }
-            "higgsfield" if a.model == "minimax/hailuo-2.3/standard/image-to-video" && a.modality == "image-to-video" => {
+            "higgsfield"
+                if a.model == "minimax/hailuo-2.3/standard/image-to-video"
+                    && a.modality == "image-to-video" =>
+            {
                 if !matches!(duration, 6 | 10) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
@@ -943,7 +1026,9 @@ impl DirectProvider {
                     .unwrap_or_else(|| data_uri(input));
                 serde_json::json!({"prompt":prompt,"image_url":ref_url,"duration":duration})
             }
-            "higgsfield" if a.model == "alibaba/wan-3.0/text-to-video" && a.modality == "text-to-video" => {
+            "higgsfield"
+                if a.model == "alibaba/wan-3.0/text-to-video" && a.modality == "text-to-video" =>
+            {
                 if !(2..=15).contains(&duration) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
@@ -972,7 +1057,9 @@ impl DirectProvider {
                 }
                 serde_json::json!({"prompt":prompt,"duration":format!("{duration}s"),"aspect_ratio":aspect,"resolution":"720p"})
             }
-            "fal" if a.model.starts_with("fal-ai/kling-video/") && a.modality == "text-to-video" => {
+            "fal"
+                if a.model.starts_with("fal-ai/kling-video/") && a.modality == "text-to-video" =>
+            {
                 if !(3..=15).contains(&duration) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
@@ -1012,7 +1099,9 @@ impl DirectProvider {
                 }
                 serde_json::json!({"prompt":prompt,"duration":duration.to_string(),"aspect_ratio":wide_aspect.filter(|v| *v != "auto").unwrap_or("16:9"),"resolution":"768P","prompt_expansion_mode":"balanced"})
             }
-            "fal" if a.model == "alibaba/wan-3.0/text-to-video" && a.modality == "text-to-video" => {
+            "fal"
+                if a.model == "alibaba/wan-3.0/text-to-video" && a.modality == "text-to-video" =>
+            {
                 if !matches!(duration, 5 | 10) {
                     return Err(Error::Protocol("provider_duration_invalid"));
                 }
@@ -1200,9 +1289,8 @@ impl DirectProvider {
                 .map_err(|_| Error::Protocol("provider_endpoint"))?
         };
         #[cfg(not(test))]
-        let upload_url =
-            reqwest::Url::parse("https://kieai.redpandaai.co/api/file-base64-upload")
-                .map_err(|_| Error::Protocol("provider_endpoint"))?;
+        let upload_url = reqwest::Url::parse("https://kieai.redpandaai.co/api/file-base64-upload")
+            .map_err(|_| Error::Protocol("provider_endpoint"))?;
         let data_uri = format!("data:{};base64,{}", input.mime, input.bytes_base64);
         let resp = self
             .client
@@ -1215,7 +1303,10 @@ impl DirectProvider {
             }))
             .send()?;
         if !resp.status().is_success() {
-            return Err(Error::Provider(format!("kie-upload:{}", resp.status().as_u16())));
+            return Err(Error::Provider(format!(
+                "kie-upload:{}",
+                resp.status().as_u16()
+            )));
         }
         let body: Value = serde_json::from_slice(&resp.bytes()?)?;
         if body.get("code").and_then(Value::as_u64) != Some(200) {
@@ -1239,9 +1330,8 @@ impl DirectProvider {
                 .map_err(|_| Error::Protocol("provider_endpoint"))?
         };
         #[cfg(not(test))]
-        let slot_url =
-            reqwest::Url::parse("https://api.higgsfield.ai/files/generate-upload-url")
-                .map_err(|_| Error::Protocol("provider_endpoint"))?;
+        let slot_url = reqwest::Url::parse("https://api.higgsfield.ai/files/generate-upload-url")
+            .map_err(|_| Error::Protocol("provider_endpoint"))?;
         let slot_resp = self
             .client
             .post(slot_url)
@@ -1264,10 +1354,16 @@ impl DirectProvider {
             .and_then(Value::as_str)
             .ok_or(Error::Protocol("provider_output_url"))?;
         let checked_upload = self
-            .output_url("higgsfield", &serde_json::json!({"output": {"url": upload_url}}))
+            .output_url(
+                "higgsfield",
+                &serde_json::json!({"output": {"url": upload_url}}),
+            )
             .ok_or(Error::Protocol("provider_output_url"))?;
         let checked_public = self
-            .output_url("higgsfield", &serde_json::json!({"output": {"url": public_url}}))
+            .output_url(
+                "higgsfield",
+                &serde_json::json!({"output": {"url": public_url}}),
+            )
             .ok_or(Error::Protocol("provider_output_url"))?;
         let bytes = B64
             .decode(&input.bytes_base64)
@@ -1329,7 +1425,8 @@ impl Provider for DirectProvider {
                 "atlascloud"
                     if matches!(
                         a.model.as_str(),
-                        "minimax/h3-developer/image-to-video" | "alibaba/wan-3.0/image-to-video"
+                        "minimax/h3-developer/image-to-video"
+                            | "alibaba/wan-3.0/image-to-video"
                             | "bytedance/seedance-2.5/image-to-video"
                             | "bytedance/seedance-2.0/image-to-video"
                     ) =>
@@ -1461,8 +1558,10 @@ impl Provider for DirectProvider {
                     provider_code: None,
                 });
             }
-            if matches!(normalized_status.as_str(), "failed" | "fail" | "error" | "nsfw")
-                || (a.provider == "fal" && status == "COMPLETED" && value.get("error").is_some())
+            if matches!(
+                normalized_status.as_str(),
+                "failed" | "fail" | "error" | "nsfw"
+            ) || (a.provider == "fal" && status == "COMPLETED" && value.get("error").is_some())
             {
                 return Err(Error::ProviderTerminal {
                     reason: "provider_failed",
@@ -1599,9 +1698,22 @@ fn managed_atlas_is_opt_in_and_restricts_models() {
     let mut p = DirectProvider::fixture("http://localhost/", "atlascloud");
     let video = "kwaivgi/kling-v3.0-std/text-to-video";
     assert!(!p.managed_atlas());
-    p.keys.insert("atlascloud".into(), zeroize::Zeroizing::new("attelier_managed_v1_fixture".into()));
-    assert_eq!(p.endpoint("atlascloud", video, "text-to-video").unwrap().as_str(),
-        "https://api-miner-shadow.attelier.ai/hippius/v1/generateVideo");
+    p.keys.insert(
+        "atlascloud".into(),
+        zeroize::Zeroizing::new("attelier_managed_v1_fixture".into()),
+    );
+    assert_eq!(
+        p.endpoint("atlascloud", video, "text-to-video")
+            .unwrap()
+            .as_str(),
+        "https://api-miner-shadow.attelier.ai/hippius/v1/generateVideo"
+    );
     assert!(p.endpoint("atlascloud", video, "image-to-video").is_err());
-    assert!(p.endpoint("atlascloud", "alibaba/wan-3.0/image-to-video", "image-to-video").is_err());
+    assert!(p
+        .endpoint(
+            "atlascloud",
+            "alibaba/wan-3.0/image-to-video",
+            "image-to-video"
+        )
+        .is_err());
 }

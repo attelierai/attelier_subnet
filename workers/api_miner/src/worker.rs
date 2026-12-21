@@ -134,6 +134,7 @@ impl<P: Provider> Worker<P> {
         state.save(&self.state_path)
     }
 
+    #[allow(clippy::too_many_arguments)] // The terminal ACK must carry the original failure context.
     fn record_terminal_failure(
         &self,
         coordinator: &Coordinator,
@@ -348,10 +349,7 @@ impl<P: Provider> Worker<P> {
         if pause_requested(&self.state_path, &state) {
             return Err(Error::Protocol("worker_paused"));
         }
-        let submission = match self.provider.submit(&assignment) {
-            Ok(value) => value,
-            Err(error) => return Err(error),
-        };
+        let submission = self.provider.submit(&assignment)?;
         state.accepted.insert(
             id,
             AcceptedAttempt {
@@ -418,31 +416,7 @@ impl<P: Provider> Worker<P> {
         if pause_requested(&self.state_path, &state) {
             return Err(Error::Protocol("worker_paused"));
         }
-        let submission = match self.provider.submit(&assignment) {
-            Ok(value) => value,
-            Err(Error::ProviderTerminal {
-                reason,
-                http_status,
-                provider_code,
-            }) => {
-                self.record_terminal_failure(
-                    coordinator,
-                    &mut state,
-                    id,
-                    assignment,
-                    None,
-                    String::new(),
-                    reason,
-                    http_status,
-                    provider_code,
-                )?;
-                return Ok(true);
-            }
-            Err(error) => {
-                coordinator.unknown(&assignment, "provider_submission_uncertain")?;
-                return Err(error);
-            }
-        };
+        let submission = self.provider.submit(&assignment)?;
         state.accepted.insert(
             id.clone(),
             AcceptedAttempt {
@@ -549,35 +523,7 @@ impl<P: Provider> Worker<P> {
                 return Err(Error::Protocol("worker_paused"));
             }
         }
-        let submission = match self.provider.submit(&assignment) {
-            Ok(value) => value,
-            Err(Error::ProviderTerminal {
-                reason,
-                http_status,
-                provider_code,
-            }) => {
-                let _guard = state_lock
-                    .lock()
-                    .map_err(|_| Error::Protocol("state_lock_poisoned"))?;
-                let mut state = DurableState::load(&self.state_path)?;
-                self.record_terminal_failure(
-                    coordinator,
-                    &mut state,
-                    id,
-                    assignment,
-                    None,
-                    String::new(),
-                    reason,
-                    http_status,
-                    provider_code,
-                )?;
-                return Ok(());
-            }
-            Err(error) => {
-                coordinator.unknown(&assignment, "provider_submission_uncertain")?;
-                return Err(error);
-            }
-        };
+        let submission = self.provider.submit(&assignment)?;
         let encoded_response = B64URL.encode(&submission.response);
         let response_hash = sha256(&submission.response);
         {
@@ -706,7 +652,11 @@ impl<P: Provider> Worker<P> {
         let state_lock = Mutex::new(());
         let count = claimed.len();
         if count == 1 {
-            self.execute_claimed(coordinator, claimed.into_iter().next().unwrap(), &state_lock)?;
+            self.execute_claimed(
+                coordinator,
+                claimed.into_iter().next().unwrap(),
+                &state_lock,
+            )?;
             return Ok(resumed + 1);
         }
         let mut first_error: Option<Error> = None;
@@ -803,4 +753,3 @@ impl<P: Provider> Worker<P> {
         })
     }
 }
-

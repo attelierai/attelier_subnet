@@ -1,6 +1,4 @@
-use crate::{
-    canonical, now_ms, sha256, verify_canonical, Error, Keys, Result, RECEIPT_SCHEMA,
-};
+use crate::{canonical, now_ms, sha256, verify_canonical, Error, Keys, Result, RECEIPT_SCHEMA};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -72,8 +70,13 @@ impl Assignment {
             || self.grant_nonce.is_empty()
             || self.request_hash.len() != 64
             || self.expires_at <= now_ms()
-            || !["text-to-video", "image-to-video", "text-to-image", "image-to-image"]
-                .contains(&self.modality.as_str())
+            || ![
+                "text-to-video",
+                "image-to-video",
+                "text-to-image",
+                "image-to-image",
+            ]
+            .contains(&self.modality.as_str())
             || ![
                 "byteplus",
                 "kling",

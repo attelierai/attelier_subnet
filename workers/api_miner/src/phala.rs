@@ -33,7 +33,7 @@ pub fn phala_quote(report_data: &str) -> Result<Value> {
         return Err(Error::Protocol("phala_quote_failed"));
     }
     let value: Value = serde_json::from_slice(&output.stdout)?;
-    if !value.get("quote").and_then(Value::as_str).is_some() {
+    if value.get("quote").and_then(Value::as_str).is_none() {
         return Err(Error::Protocol("phala_quote_missing"));
     }
     let event_log = value
@@ -114,6 +114,7 @@ pub fn attestation_report_data_v2(
 
 /// Public, one-shot enrollment evidence. The gateway must independently verify
 /// this raw quote; this object is never an admission decision.
+#[allow(clippy::too_many_arguments)] // Preserve the public enrollment API.
 pub fn enrollment_evidence(
     miner_id: &str,
     worker_id: &str,
