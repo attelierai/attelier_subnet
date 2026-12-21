@@ -2,3 +2,6 @@
 /state/
 .env
 .phala.env
+/__pycache__/
+/owner.pem
+/values.json

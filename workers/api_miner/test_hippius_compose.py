@@ -23,10 +23,11 @@ class RenderTests(unittest.TestCase):
         self.assertIn('read_only: true', first)
         self.assertEqual(first.count("ATLASCLOUD_API_KEY"), 2)
         self.assertNotIn("upgrade_from", first)
-        self.config["image"] = self.config["image"].replace("a" * 64, "b" * 64)
+        self.config["image"] = self.config["image"].split("@")[0] + "@sha256:" + "b" * 64
         upgrade = render(self.config, first.encode())
         self.assertIn(hashlib.sha256(first.encode()).hexdigest(), upgrade)
-        self.assertNotIn("a" * 64, upgrade)
+        self.assertIn("b" * 64, upgrade)
+        self.assertIn('secrets_persistence: "sealed"', upgrade)
 
     def test_only_publish_valid_offers(self):
         offer = self.config["offers"][0].copy()

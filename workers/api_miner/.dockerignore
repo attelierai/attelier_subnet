@@ -6,3 +6,4 @@ state/
 *.key
 worker.ed25519
 attestation.json
+values.json

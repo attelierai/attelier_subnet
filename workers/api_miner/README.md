@@ -21,67 +21,101 @@ model execution, invoice, service availability, or commercial permission.
 
 ## Hippius App Engine
 
-Use the standard Linux amd64 `Dockerfile`. This path needs the App Engine
-guest socket and owner secrets. Do not boot the SNP lab disk or install
-dstack here. Phala remains the default outside this template.
+Use one Small VM per worker. The official Linux amd64 image is public on
+[Hippius Hub](https://docs.hippius.com/use/console/hub). App Engine pulls it
+directly. You need neither a registry login, dstack nor a custom boot disk.
+The exact image and gateway are pinned in [hippius.example.json](hippius.example.json).
+The build tag is `hub.hippius.com/attelier/api-miner:sn126-2b1ac3b25cee`.
+Use the digest for deployments. To check the download locally:
 
-1. Build with `docker build --platform linux/amd64 -t "$IMAGE" .` and use
-   the registry digest of the reviewed release. Keep a private working
-   directory outside the checkout. Copy `hippius.example.json` there and
-   replace **all** placeholders including the public test key. Use an
-   owner Ed25519 key dedicated to this app, with its raw 32-byte public
-   key in lowercase hex after `ed25519:`. Keep the private key in a
-   mode-0600 file. Set the approved HTTPS gateway, miner/worker IDs and
-   priced offers. Everything in this config and Compose is public.
-2. With Hippius CLI 0.33.0 and the right project, run the following from
-   this directory. The create command incurs charges including IPv4.
-   Save the exact YAML bytes, then set `VM` to the returned VM ID.
+```sh
+docker pull hub.hippius.com/attelier/api-miner@sha256:95c65a34663eeec987a084f819be0cc6a75f52b3218cd07b0fb727d4c7823788
+```
 
-   ```sh
-   python3 hippius-compose.py "$DIR/public.json" > "$DIR/worker.yaml"
-   hippius compute app-engine validate --compose-file "$DIR/worker.yaml"
-   hippius compute app-engine apps create --flavor small --compose-file "$DIR/worker.yaml" --yes
-   ```
+**Trust boundary.** [App Engine](https://docs.hippius.com/use/compute/app-engine)
+measures the Compose with AMD SEV-SNP. The beta allows Hippius operators
+to read secrets and volumes, even with owner delivery and sealed persistence.
+Use a dedicated provider key with spending limits. Never put a wallet key,
+a seed phrase or Hippius account credentials in the VM.
 
-3. Prepare `values.json` privately, mode 0600 in the owner-only directory.
-   It maps each declared secret name to one string. Include only the
-   provider settings selected by the template and `APP_MASTER_SEED`
-   (32 fresh random bytes per app encoded as 64 lowercase hex characters,
-   never a wallet seed). Keep it for restarts. The guest derives the
-   worker control key and mounts only provider files into the service.
-   Use the verified owner channel for provisioning. Never pass the file
-   to create/update or send the file or private key to the gateway.
+### First deployment
+
+1. Register your Finney SN126 hotkey in the [Provider Console](https://console.attelier.ai/manage).
+   Ask Attelier to review your funded provider account, models and prices and
+   assign `minerId` and `workerId`. The template price is an example.
+   Install Python 3.10+, OpenSSL and the Hippius CLI (tested with 0.33.0).
+   Sign in to your own project. Run these commands from `workers/api_miner`
+   on a trusted Linux machine. Use a new directory outside the checkout.
 
    ```sh
-   hippius compute app-engine apps push-secrets "$VM" --compose-file "$DIR/worker.yaml" \
-     --owner-key-file "$DIR/owner.pem" --secrets-file "$DIR/values.json" --yes
-   hippius compute app-engine apps logs "$VM" --compose-file "$DIR/worker.yaml" \
-     --owner-key-file "$DIR/owner.pem" --service worker
+   hippius compute app-engine get
+   DIR="$HOME/sn126-hippius"
+   python3 hippius-deploy.py init "$DIR"
    ```
 
-4. Provide the public `signingPublicKey` from the owner logs, VM ID,
-   reviewed image digest and Compose to the gateway operator. Follow
-   the App Engine section of the gateway's MINER_ROUTING guide. Before
-   admission the worker retries attestation and cannot claim jobs.
-   Do not enable Phala Atlas auto-provisioning here.
-5. The local state directory is temporary. On a fresh session the worker
-   asks the gateway for started jobs from this same deployment with a
-   recorded provider reference. It resumes polling without submitting
-   again. Reconcile ambiguous submissions manually. Disable routing and
-   drain before upgrading. Keep the current YAML until the update succeeds.
+2. Edit `$DIR/public.json` with the assigned IDs and approved offers.
+   Leave the generated owner public key, official image and gateway intact.
+   All fields here and in the rendered Compose are public. Run the free check
+   once the values are final. It saves the exact measured `worker.yaml`.
 
    ```sh
-   python3 hippius-compose.py "$DIR/public.json" --previous "$DIR/worker.yaml" > "$DIR/next.yaml"
-   hippius compute app-engine validate --compose-file "$DIR/next.yaml"
-   hippius compute app-engine apps update "$VM" --compose-file "$DIR/next.yaml" --yes
-   hippius compute app-engine apps get "$VM"
+   python3 hippius-deploy.py check "$DIR"
    ```
 
-   Wait for the new revision to be applied and the VM to be running.
-   Repeat owner provisioning as needed with the new file and the same
-   seed. Check the control key, review and pin the new deployment and
-   obtain fresh attestation before re-enabling routing. For temporary
-   tests delete the verified test VM after use and check its removal.
+3. In a private editor add the provider fields listed by the check to
+   `$DIR/values.json` as nonempty strings, alongside the generated
+   `APP_MASTER_SEED`. For Atlas the field is `ATLASCLOUD_API_KEY`.
+   Keep the directory mode 0700 and private files 0600. Back up
+   `owner.pem`, `values.json` and the Compose securely. The guest derives
+   the control identity from the per-app seed. Only provider files are
+   mounted in the worker. Use your own provider credentials.
+
+4. **This step spends money** on a Small VM with IPv4 until deleted. Choose
+   a unique name and available region. It verifies the owner channel before
+   sending secrets, checks the live image digest and prints public evidence.
+
+   ```sh
+   python3 hippius-deploy.py launch "$DIR" --name sn126-worker-01 --region FR --yes
+   ```
+
+5. Submit only the printed public JSON and exact `worker.yaml` for Attelier
+   review. The gateway checks a fresh workload quote before admitting jobs.
+   Startup retries before admission are expected. Check signed offers in the
+   Provider Console after review. Launching a VM alone earns no rewards.
+
+### Interrupted launch and recovery
+
+Check `hippius compute app-engine apps list` before retrying. The launcher
+reserves `vm-id` before calling create to prevent duplicate billing. If empty,
+match the name and Compose hash and save the exact VM ID there. Only remove
+an empty reservation after confirming no VM was created. If the VM is
+awaiting secrets, repeat the owner transfer. If running, skip to verify.
+
+```sh
+VM=$(cat "$DIR/vm-id")
+hippius compute app-engine apps push-secrets "$VM" --compose-file "$DIR/worker.yaml" \
+  --owner-key-file "$DIR/owner.pem" --secrets-file "$DIR/values.json" --yes
+python3 hippius-deploy.py verify "$DIR"
+```
+
+Local state is temporary. On restart the worker asks the gateway for started
+jobs with recorded provider references and resumes polling. Reconcile
+ambiguous submissions manually. Before upgrading, disable routing and
+drain active requests. Preserve the old YAML and owner keys. Update the
+image in a copy of the public config to the new reviewed digest.
+
+```sh
+python3 hippius-compose.py "$DIR/next.json" --previous "$DIR/worker.yaml" > "$DIR/next.yaml"
+hippius compute app-engine validate --compose-file "$DIR/next.yaml"
+hippius compute app-engine apps update "$VM" --compose-file "$DIR/next.yaml" --yes
+hippius compute app-engine apps get "$VM"
+```
+
+Wait for the new revision. Repeat owner provisioning if needed with the
+same seed and new YAML. Verify with `hippius compute app-engine apps verify
+"$VM" --compose-file "$DIR/next.yaml"` and obtain fresh operator approval
+before enabling routing. To retire a drained VM, verify its ID and use
+`hippius compute vms delete "$VM" --yes`. Confirm removal in the apps list.
 
 ## Phala operator quick start
 
@@ -402,6 +436,8 @@ The next successful refresh resumes bidding automatically. This check does
 not reserve provider funds or interrupt work already accepted.
 
 ### Experimental measured SNP guest
+
+This separate lab path is unrelated to the Hippius App Engine deployment above.
 
 Build the standard miner first. To add the static SNP collector, build
 `Dockerfile.snp` with `MINER_IMAGE` and `SNP_TOOLS_IMAGE` set to reviewed

@@ -1,28 +1,32 @@
 # Miner Guide (SN126)
 
 Attelier SN126 supports **two miner lanes** feeding Finney Mechanism 0:
-1. **Private API TEE (`api_miner`, Active)** — Lightweight CPU worker running inside a reviewed **Phala Intel TDX** enclave, supporting the full frontier video & image catalog (Seedance, Kling 4.0/3/2.6, Veo 3.1, MiniMax H3, Wan 3.0, FLUX 3 Max, Nano Banana, FLUX 2 Flash, Seedream 5 Lite) via signed reverse-auction offers. Production rolls out **Seedance first** (`enabledModels` gateway allowlist) and enables additional families incrementally with zero worker re-attestation.
+1. **Private API TEE (`api_miner`, Active)** — Lightweight CPU worker running on **Phala Intel TDX** or **Hippius App Engine (AMD SEV-SNP)**, supporting the full frontier video & image catalog (Seedance, Kling 4.0/3/2.6, Veo 3.1, MiniMax H3, Wan 3.0, FLUX 3 Max, Nano Banana, FLUX 2 Flash, Seedream 5 Lite) via signed reverse-auction offers. Production rolls out **Seedance first** (`enabledModels` gateway allowlist) and enables additional families incrementally with zero worker re-attestation.
 2. **MiniMax H3 GPU (Paused)** — Dedicated GPU workers serving pinned open-weights checkpoints under reviewed profiles.
 
 Both lanes require a registered Finney SN126 hotkey and operator review before receiving routed traffic. Monitor live status, attestation expiry, signed offers, 24h activity, and sealed hourly rewards in the **[Provider Console](https://console.attelier.ai/manage)** and **[Providers Dashboard](https://providers.attelier.ai)**.
 
 ---
 
-## Lane 1: Private API Models (Phala Intel TDX) · Active
+## Lane 1: Private API Models (Phala or Hippius) · Active
 
 ### How it works
 
-Instead of hosting GPUs locally, an API miner runs the open-source Rust worker ([`workers/api_miner/`](../workers/api_miner/README.md)) inside a Phala Intel TDX confidential VM (e.g. `tdx.small`) with its own funded upstream provider credentials sealed inside the enclave.
+Instead of hosting GPUs locally, an API miner runs the open-source Rust worker ([`workers/api_miner/`](../workers/api_miner/README.md)) on a CPU VM with its own funded upstream provider account. Choose a deployment path below before provisioning secrets.
 
-- **Hardware-rooted trust**: on every start, the worker generates fresh in-memory `Ed25519` (receipts) and `X25519` (encrypted assignment payloads) keys and binds them into a real Intel TDX DCAP quote verified by Attelier's pinned DCAP verifier.
+- **Hardware-rooted trust**: on every start, the worker generates fresh in-memory `Ed25519` (receipts) and `X25519` (encrypted assignment payloads) keys and binds them into an Intel TDX DCAP quote or an AMD SEV-SNP workload quote verified by Attelier.
 - **QoS + price reverse auction**: the worker publishes signed offers every 2 minutes (5-minute TTL) across one or all sealed providers (`ATTELIER_PROVIDERS=auto`, with per-offer `"provider"`). For each organic customer request, the gateway routes across compatible miners and providers by **Quality of Service × Price** (reliability, consecutive failures, latency, and lowest bid) and pins the winning bid at quote time.
 - **Fair reference merit**: bidding lower wins more traffic without penalizing merit per unit of served work. Idle time, empty hours, failed deliveries, and operator trials earn zero organic weight.
 - **Concurrency**: set `ATTELIER_MAX_CONCURRENCY` (e.g. `2`–`8`) to process multiple upstream video jobs concurrently within one CVM.
 
-### Step-by-step setup
+### Hippius App Engine
+
+Register your Finney SN126 hotkey in the [Provider Console](https://console.attelier.ai/manage) and request review of your provider, models and prices. Get the assigned miner and worker IDs before spending money. Follow the [Hippius setup](../workers/api_miner/README.md#hippius-app-engine) to launch the official image pinned by digest, verify the VM and submit public evidence. Each deployment needs Attelier admission. The current Hippius beta allows operator access to secrets and volumes. Use scoped credentials with spending limits only if that meets your requirements.
+
+### Phala Intel TDX
 
 1. **Register & apply**: register your hotkey on Finney SN126, verify it in [Provider Console](https://console.attelier.ai/manage), and request operator review for your provider account, model IDs, and Phala deployment. Possessing an upstream API key alone does not grant admission.
-2. **Prepare the Phala deployment**: follow the full [API Miner Operator Quick Start](../workers/api_miner/README.md#operator-quick-start) to:
+2. **Prepare the Phala deployment**: follow the full [API Miner Operator Quick Start](../workers/api_miner/README.md#phala-operator-quick-start) to:
    - Pin the reviewed worker image digest in `docker-compose.phala.yml` (with the named state volume `attelier-api-miner-state` mounted at `/data/attelier-api-miner`).
    - Include `--pre-launch-script phala-pre-launch.sh` (required on `dstack-0.6.5` for read-only dstack socket permissions for non-root UID `10001`).
    - Generate the persistent control SPKI (`attelier-api-miner identity`) and upload the one-shot `attelier/api-miner-enrollment/v2` evidence envelope to the private enrollment collector.
@@ -56,7 +60,7 @@ Instead of hosting GPUs locally, an API miner runs the open-source Rust worker (
 
 ### Operational & economic rules
 
-- **Durability & zero double-spend**: the worker records `(job, attempt)` in durable state before submitting upstream. On restart or timeout, it reconciles via gateway `recover` against the canonical upstream reference instead of issuing a second paid upstream call.
+- **Recovery**: Phala uses a persistent state volume. Hippius uses temporary state and recovers started jobs with a recorded upstream reference from the gateway. Reconcile ambiguous submissions manually before retrying.
 - **Review expiry**: every admitted API miner carries an operator `review_expires` timestamp. Renew before expiry so the worker does not transition to `blocked`.
 - **No guaranteed payout**: bids are USD micro service valuations. Subnet emissions are distributed via finalized Finney weights and depend on chain consensus; hosting a CVM incurs compute costs even during empty hours.
 

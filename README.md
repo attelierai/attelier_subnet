@@ -20,13 +20,13 @@ SN126 ships **two incentive mechanisms** on Finney Mechanism 0. The primary vali
 
 | Mechanism | Status | Miner provides | Pricing & Competition | Eligible work |
 | --- | --- | --- | --- | --- |
-| **Private API TEE** (`--im api`) | **Active** | Confidential Rust worker in a reviewed **Phala Intel TDX** CVM proxying private video APIs (starting with BytePlus Seedance) | Signed reverse-auction quotes (`quoteMicrousd`, `quoteMicrousdPerSecond`, or exact `quotesByDuration`) with configurable `ATTELIER_MAX_CONCURRENCY` | Completed, settled organic requests with a quote-bound Ed25519 receipt |
+| **Private API TEE** (`--im api`) | **Active** | Rust worker on **Phala Intel TDX** or **[Hippius App Engine](workers/api_miner/README.md#hippius-app-engine)** (AMD SEV-SNP) proxying approved provider APIs | Signed reverse-auction quotes (`quoteMicrousd`, `quoteMicrousdPerSecond`, or exact `quotesByDuration`) with configurable `ATTELIER_MAX_CONCURRENCY` | Completed, settled organic requests with a quote-bound Ed25519 receipt |
 | **MiniMax H3 GPU** (`--im minimax`) | **Paused** | Public HTTPS GPU worker serving a pinned checkpoint and exact video profiles | Frozen remuneration bids (`0.0001`–`1.0000`) within the 5% service ceiling | Deliveries accepted under the signed H3 gateway policy |
 
 Key invariants:
 - **Zero-work burn**: an empty API window allocates zero to miners (100% owner burn). Operator trials and synthetic simulations never earn organic rewards.
 - **Reverse-auction fairness**: the gateway selects the lowest compatible available offer per request (comparing miners and direct routes) and credits merit without penalizing cost savings.
-- **Hardware attestation**: API miners authenticate via real Intel TDX DCAP quotes bound to ephemeral in-memory runtime keys (`Ed25519` + `X25519`), not static API tokens.
+- **Hardware attestation**: API miners authenticate with Intel TDX DCAP quotes or Hippius AMD SEV-SNP workload quotes bound to fresh runtime keys (`Ed25519` + `X25519`). Review the [Hippius beta trust limits](workers/api_miner/README.md#hippius-app-engine) before choosing a host.
 - **Rollout safety**: a `--burn-only` primary publisher can keep renewing 100% owner burn while running `--observe-api-allocation` in the same process to verify sealed hourly API allocations in dry-run.
 
 ## Quick Start — Run a Validator (3 steps)
@@ -55,8 +55,8 @@ Full guide (autoupdate, custom RPC, status checks): **[docs/validator.md](docs/v
 ## Quick Links
 
 - **[Validator Guide](docs/validator.md)** — 3-step Docker Compose, PM2/systemd, autoupdate, custom RPC, and status checks.
-- **[Miner Guide](docs/miner.md)** — Set up a Phala Intel TDX Private API miner (duration-aware offers, concurrency, DCAP attestation) or review H3 GPU worker requirements.
-- **[API Miner Worker Runbook](workers/api_miner/README.md)** — Rust worker CLI, Phala Cloud (`phala@1.1.22` + `dstack-0.6.5`), secret sealing, enrollment, and recovery.
+- **[Miner Guide](docs/miner.md)** — Set up a Private API miner on Phala or Hippius or review H3 GPU worker requirements.
+- **[API Miner Worker Runbook](workers/api_miner/README.md)** — Official image, Hippius App Engine and Phala Cloud setup, enrollment and recovery.
 - **[H3 Policy & Prelaunch Contract](docs/INFERENCE_PRELAUNCH.md)** — Exact H3 worker, ledger, and eligibility contract.
 - **[H3 Gateway Architecture](docs/INFERENCE.md)** — Gateway routing and verification architecture.
 - **[TAO, Gamma & AI Agent Docs](https://docs.attelier.ai/tao-gamma/)** — Use SN126 from the CLI or an AI agent with TAO or SN126 Gamma.

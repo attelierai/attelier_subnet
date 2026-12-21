@@ -7,7 +7,7 @@ import re
 from urllib.parse import urlsplit
 
 
-def render(config, previous=None):
+def validate(config):
     required = {"image", "ownerPublicKey", "coordinator", "minerId", "workerId", "offers"}
     if set(config) != required:
         raise ValueError("use only the fields in hippius.example.json")
@@ -65,6 +65,12 @@ def render(config, previous=None):
     if set(providers) - secrets.keys():
         raise ValueError("unsupported provider")
     names = [name for provider in providers for name in secrets[provider]]
+    return names, providers
+
+
+def render(config, previous=None):
+    names, providers = validate(config)
+    image, offers = config["image"], config["offers"]
     env = {
         "ATTELIER_TEE_PROVIDER": "hippius-app", "ATTELIER_MINER_STATE_DIR": "/tmp/attelier",
         "ATTELIER_COORDINATOR_URL": config["coordinator"], "ATTELIER_WORKER_ID": config["workerId"],
@@ -76,7 +82,8 @@ def render(config, previous=None):
     lines = ["x-hippius:", "  version: 1"]
     if previous is not None:
         lines.extend(["  upgrade_from:", f'    - "{hashlib.sha256(previous).hexdigest()}"'])
-    lines.extend(['  logs: "owner"', '  secrets_source: "owner"', "  owner_keys:",
+    lines.extend(['  logs: "owner"', '  secrets_source: "owner"', '  secrets_persistence: "sealed"',
+                  "  owner_keys:",
                   '    - "' + config["ownerPublicKey"] + '"', "  secrets:"])
     lines.extend(f'    - "{name}"' for name in names)
     lines.extend([
