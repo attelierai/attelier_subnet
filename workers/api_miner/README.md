@@ -3,12 +3,13 @@
 This is the API-provider worker for Attelier SN126. It is separate from an H3
 GPU worker, does not submit Bittensor weights, and does not promise an alpha
 reward. An operator must review the hotkey, provider account, models, offer,
-and Phala deployment before the gateway can route work here.
+and TEE deployment before the gateway can route work here.
 
 ## Security boundary
 
-Deploy only the reviewed image/configuration in a Phala Intel TDX environment.
-Before routing paid work, the Attelier gateway verifies Phala attestation,
+Deploy only the reviewed image and configuration on Phala Intel TDX or
+Hippius App Engine AMD SEV-SNP.
+Before routing paid work, the Attelier gateway verifies platform attestation,
 measurement, a fresh session challenge, the persistent control public key, and
 fresh runtime signing/encryption public keys bound into that quote. This binary
 does not interpret an environment variable as TDX proof.
@@ -18,7 +19,71 @@ reference, upstream response hash and output bytes. It demonstrates that the
 approved worker handled that exchange. It does not prove the provider's internal
 model execution, invoice, service availability, or commercial permission.
 
-## Operator quick start
+## Hippius App Engine
+
+Use the standard Linux amd64 `Dockerfile`. This path needs the App Engine
+guest socket and owner secrets. Do not boot the SNP lab disk or install
+dstack here. Phala remains the default outside this template.
+
+1. Build with `docker build --platform linux/amd64 -t "$IMAGE" .` and use
+   the registry digest of the reviewed release. Keep a private working
+   directory outside the checkout. Copy `hippius.example.json` there and
+   replace **all** placeholders including the public test key. Use an
+   owner Ed25519 key dedicated to this app, with its raw 32-byte public
+   key in lowercase hex after `ed25519:`. Keep the private key in a
+   mode-0600 file. Set the approved HTTPS gateway, miner/worker IDs and
+   priced offers. Everything in this config and Compose is public.
+2. With Hippius CLI 0.33.0 and the right project, run the following from
+   this directory. The create command incurs charges including IPv4.
+   Save the exact YAML bytes, then set `VM` to the returned VM ID.
+
+   ```sh
+   python3 hippius-compose.py "$DIR/public.json" > "$DIR/worker.yaml"
+   hippius compute app-engine validate --compose-file "$DIR/worker.yaml"
+   hippius compute app-engine apps create --flavor small --compose-file "$DIR/worker.yaml" --yes
+   ```
+
+3. Prepare `values.json` privately, mode 0600 in the owner-only directory.
+   It maps each declared secret name to one string. Include only the
+   provider settings selected by the template and `APP_MASTER_SEED`
+   (32 fresh random bytes per app encoded as 64 lowercase hex characters,
+   never a wallet seed). Keep it for restarts. The guest derives the
+   worker control key and mounts only provider files into the service.
+   Use the verified owner channel for provisioning. Never pass the file
+   to create/update or send the file or private key to the gateway.
+
+   ```sh
+   hippius compute app-engine apps push-secrets "$VM" --compose-file "$DIR/worker.yaml" \
+     --owner-key-file "$DIR/owner.pem" --secrets-file "$DIR/values.json" --yes
+   hippius compute app-engine apps logs "$VM" --compose-file "$DIR/worker.yaml" \
+     --owner-key-file "$DIR/owner.pem" --service worker
+   ```
+
+4. Provide the public `signingPublicKey` from the owner logs, VM ID,
+   reviewed image digest and Compose to the gateway operator. Follow
+   the App Engine section of the gateway's MINER_ROUTING guide. Before
+   admission the worker retries attestation and cannot claim jobs.
+   Do not enable Phala Atlas auto-provisioning here.
+5. The local state directory is temporary. On a fresh session the worker
+   asks the gateway for started jobs from this same deployment with a
+   recorded provider reference. It resumes polling without submitting
+   again. Reconcile ambiguous submissions manually. Disable routing and
+   drain before upgrading. Keep the current YAML until the update succeeds.
+
+   ```sh
+   python3 hippius-compose.py "$DIR/public.json" --previous "$DIR/worker.yaml" > "$DIR/next.yaml"
+   hippius compute app-engine validate --compose-file "$DIR/next.yaml"
+   hippius compute app-engine apps update "$VM" --compose-file "$DIR/next.yaml" --yes
+   hippius compute app-engine apps get "$VM"
+   ```
+
+   Wait for the new revision to be applied and the VM to be running.
+   Repeat owner provisioning as needed with the new file and the same
+   seed. Check the control key, review and pin the new deployment and
+   obtain fresh attestation before re-enabling routing. For temporary
+   tests delete the verified test VM after use and check its removal.
+
+## Phala operator quick start
 
 1. Register a hotkey and request review for the provider account, model IDs and
    Phala deployment. Possessing an API key does not grant admission.
@@ -320,6 +385,11 @@ ATTELIER_API_MINER_NODE_RUNNER=/absolute/path/to/api-miner-node-runner.mjs \
   cargo test --manifest-path workers/api_miner/Cargo.toml \
   rust_worker_completes_real_node_gateway_encrypted_lifecycle -- --ignored --nocapture
 ```
+
+With the same runner, set `ATTELIER_TEST_APP_RESTART=1` for the
+empty-state recovery case. Set `ATTELIER_TEST_PROVISION=1` separately
+for the Phala provisioning case. Run `python3 workers/api_miner/test_hippius_compose.py`
+from the repository root to check the App Engine template.
 
 ### Optional Atlas balance check
 

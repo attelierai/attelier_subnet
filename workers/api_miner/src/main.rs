@@ -1,3 +1,4 @@
+mod app_engine;
 mod hippius;
 use attelier_api_miner::{
     attestation_report_data_v2, enrollment_evidence, pause_requested, phala_quote, phala_vm_config,
@@ -12,6 +13,13 @@ use std::{
     time::Duration,
 };
 
+fn control_key(path: &Path) -> Result<ControlKey, Box<dyn std::error::Error>> {
+    if env::var("ATTELIER_TEE_PROVIDER").as_deref() == Ok("hippius-app") {
+        return app_engine::control_key();
+    }
+    Ok(ControlKey::load_or_create(path)?)
+}
+
 fn usage() {
     eprintln!("usage: attelier-api-miner doctor|identity|evidence|attest|pause|resume|status|run-once|run");
 }
@@ -23,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let key = root.join("worker.ed25519");
     match command.as_str() {
         "doctor" => {
-            let _ = ControlKey::load_or_create(&root.join("worker.ed25519"))?;
+            let _ = control_key(&key)?;
             for name in [
                 "BYTEPLUS_API_KEY",
                 "KLING_ACCESS_KEY",
@@ -34,9 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "KIE_API_KEY",
                 "HIGGSFIELD_API_KEY",
             ] {
-                let configured = env::var(name)
-                    .map(|v| !v.trim().is_empty())
-                    .unwrap_or(false);
+                let configured = DirectProvider::setting_available(name);
                 println!(
                     "{name}={}",
                     if configured { "configured" } else { "missing" }
@@ -45,7 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             println!("state={}", root.display());
         }
         "identity" => {
-            let keys = ControlKey::load_or_create(&key)?;
+            let keys = control_key(&key)?;
             println!(
                 "workerId={}",
                 env::var("ATTELIER_WORKER_ID").unwrap_or_else(|_| "unconfigured".into())
@@ -89,6 +95,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "run-once" | "run" => {
             let _lock = ProcessLock::acquire(&root)?;
             let continuous = command == "run";
+            if env::var("ATTELIER_TEE_PROVIDER").as_deref() == Ok("hippius-app") {
+                if env::var("ATTELIER_ATLAS_PROVISION").as_deref() == Ok("attested") {
+                    return Err("app_engine_requires_owner_secrets".into());
+                }
+                // Owner-only logs allow registration without SSH. This alone
+                // grants no session; the fresh guest quote is still mandatory.
+                println!("signingPublicKey={}", control_key(&key)?.public());
+            }
             let runtime = Keys::fresh();
             let offers =
                 offers_from_config(&env::var("ATTELIER_MINER_OFFERS").unwrap_or_default())?;
@@ -250,7 +264,7 @@ fn attest(
         env::var("ATTELIER_COORDINATOR_URL").map_err(|_| "ATTELIER_COORDINATOR_URL is required")?;
     let worker_id = env::var("ATTELIER_WORKER_ID").map_err(|_| "ATTELIER_WORKER_ID is required")?;
     let miner_id = env::var("ATTELIER_MINER_ID").map_err(|_| "ATTELIER_MINER_ID is required")?;
-    let control_key = ControlKey::load_or_create(key)?;
+    let control_key = control_key(key)?;
     let control = Coordinator::new(&coordinator, worker_id, miner_id, runtime.clone())?;
     let nonce = control.challenge(&control_key)?;
     let report_data = attestation_report_data_v2(
@@ -260,6 +274,7 @@ fn attest(
         &runtime.encryption_public(),
     )?;
     let quote = match env::var("ATTELIER_TEE_PROVIDER").as_deref() {
+        Ok("hippius-app") => app_engine::quote(&report_data)?,
         Ok("hippius") => hippius::quote(&report_data)?,
         Ok("phala") | Err(env::VarError::NotPresent) => phala_quote(&report_data)?,
         _ => return Err("unsupported_tee_provider".into()),
@@ -284,7 +299,7 @@ fn enrollment(key: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|_| "ATTELIER_ENROLLMENT_CHALLENGE is required")?;
     let worker_id = env::var("ATTELIER_WORKER_ID").map_err(|_| "ATTELIER_WORKER_ID is required")?;
     let miner_id = env::var("ATTELIER_MINER_ID").map_err(|_| "ATTELIER_MINER_ID is required")?;
-    let control = ControlKey::load_or_create(key)?;
+    let control = control_key(key)?;
     let runtime = Keys::fresh();
     let report_data = attestation_report_data_v2(
         &challenge,
@@ -292,6 +307,19 @@ fn enrollment(key: &PathBuf) -> Result<(), Box<dyn std::error::Error>> {
         &runtime.public(),
         &runtime.encryption_public(),
     )?;
+    if env::var("ATTELIER_TEE_PROVIDER").as_deref() == Ok("hippius-app") {
+        let quote = app_engine::quote(&report_data)?;
+        let evidence = serde_json::json!({
+            "platform":"hippius_snp",
+            "miner":{"id":miner_id,"workerId":worker_id,"publicKey":control.public()},
+            "challenge":challenge,
+            "evidence":{"reportData":report_data,"quote":quote,
+                        "runtimeSigningPublicKey":runtime.public(),
+                        "runtimeEncryptionPublicKey":runtime.encryption_public()}
+        });
+        println!("{evidence}");
+        return Ok(());
+    }
     if env::var_os("ATTELIER_TEE_PROVIDER").is_some()
         && env::var("ATTELIER_TEE_PROVIDER").as_deref() != Ok("phala")
     {
@@ -443,7 +471,11 @@ fn run_once(
         provider,
     };
     if recover_runtime {
-        worker.recover_new_runtime(&control)?;
+        if env::var("ATTELIER_TEE_PROVIDER").as_deref() == Ok("hippius-app") {
+            worker.recover_app_runtime(&control)?;
+        } else {
+            worker.recover_new_runtime(&control)?;
+        }
     }
     let renew_cadence_ms = keepalive_interval.as_millis() as i64;
     let now = attelier_api_miner::now_ms();

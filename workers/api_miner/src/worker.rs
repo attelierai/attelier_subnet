@@ -19,6 +19,63 @@ pub struct Worker<P: Provider> {
     pub provider: P,
 }
 impl<P: Provider> Worker<P> {
+    // An App Engine restart loses tmpfs. The gateway holds the canonical
+    // start records. Restore only accepted work; never resubmit to a provider.
+    pub fn recover_app_runtime(&self, coordinator: &Coordinator) -> Result<()> {
+        let mut state = DurableState::load(&self.state_path)?;
+        state.accepted.clear();
+        for hint in coordinator.pending_attempts()? {
+            let value = coordinator.recover_hint(&hint)?;
+            match value["state"].as_str() {
+                Some("started") => {
+                    let assignment = coordinator.decrypt_recovered_assignment(&value)?;
+                    if hint["jobId"] != assignment.job_id
+                        || hint["attemptId"] != assignment.attempt_id
+                        || hint["grantNonce"] != assignment.grant_nonce
+                    {
+                        return Err(Error::Protocol("pending_attempt_mismatch"));
+                    }
+                    Self::restore_started(assignment, &mut state, &value)?;
+                }
+                Some("accepted" | "failed" | "cancelled") => continue,
+                _ => return Err(Error::Protocol("recovery_state_invalid")),
+            }
+        }
+        state.save(&self.state_path)
+    }
+
+    fn restore_started(
+        assignment: Assignment,
+        state: &mut DurableState,
+        value: &Value,
+    ) -> Result<()> {
+        let id = format!("{}:{}", assignment.job_id, assignment.attempt_id);
+        let reference = value
+            .get("providerRef")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .ok_or(Error::Protocol("recovery_provider_ref_missing"))?
+            .to_owned();
+        let response_hash = value
+            .get("providerResponseHash")
+            .and_then(Value::as_str)
+            .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or(Error::Protocol("recovery_provider_response_hash_missing"))?
+            .to_owned();
+        state.accepted.insert(
+            id,
+            AcceptedAttempt {
+                assignment,
+                provider_ref: Some(reference),
+                provider_response: String::new(),
+                provider_response_hash: Some(response_hash),
+                state: "accepted".into(),
+                terminal_failure: None,
+            },
+        );
+        Ok(())
+    }
+
     /// A new process has fresh runtime keys. Durable rows are only recovery
     /// hints: every provider reference, assignment and response hash must be
     /// replaced by the runtime-session-signed gateway recovery response.
@@ -34,29 +91,12 @@ impl<P: Provider> Worker<P> {
             match value.get("state").and_then(Value::as_str) {
                 Some("started") => {
                     let assignment = coordinator.decrypt_recovered_assignment(&value)?;
-                    let reference = value
-                        .get("providerRef")
-                        .and_then(Value::as_str)
-                        .filter(|v| !v.is_empty())
-                        .ok_or(Error::Protocol("recovery_provider_ref_missing"))?
-                        .to_owned();
-                    let response_hash = value
-                        .get("providerResponseHash")
-                        .and_then(Value::as_str)
-                        .filter(|v| v.len() == 64 && v.bytes().all(|b| b.is_ascii_hexdigit()))
-                        .ok_or(Error::Protocol("recovery_provider_response_hash_missing"))?
-                        .to_owned();
-                    state.accepted.insert(
-                        id,
-                        AcceptedAttempt {
-                            assignment,
-                            provider_ref: Some(reference),
-                            provider_response: String::new(),
-                            provider_response_hash: Some(response_hash),
-                            state: "accepted".into(),
-                            terminal_failure: None,
-                        },
-                    );
+                    if assignment.job_id != hint.assignment.job_id
+                        || assignment.attempt_id != hint.assignment.attempt_id
+                    {
+                        return Err(Error::Protocol("pending_attempt_mismatch"));
+                    }
+                    Self::restore_started(assignment, &mut state, &value)?;
                 }
                 Some("accepted") | Some("failed") | Some("cancelled") => {
                     state.accepted.insert(

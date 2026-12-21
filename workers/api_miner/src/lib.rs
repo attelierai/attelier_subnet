@@ -1228,10 +1228,14 @@ mod tests {
         let d = tempdir().unwrap();
         let keys = Keys::load_or_create(&d.path().join("key")).unwrap();
         let control = ControlKey::load_or_create(&d.path().join("control.ed25519")).unwrap();
+        let next = Keys::fresh();
+        let restart = std::env::var("ATTELIER_TEST_APP_RESTART").as_deref() == Ok("1");
         let mut child = ChildGuard(
             Command::new("node")
                 .arg(runner)
                 .env("MINER_CONTROL_PUBLIC_KEY", control.public())
+                .env("MINER_NEXT_SIGNING", next.public())
+                .env("MINER_NEXT_ENCRYPTION", next.encryption_public())
                 .env("MINER_RUNTIME_SIGNING_PUBLIC_KEY", keys.public())
                 .env(
                     "MINER_RUNTIME_ENCRYPTION_PUBLIC_KEY",
@@ -1289,9 +1293,33 @@ mod tests {
                 "quoteMicrousd": 90, "expiresAt": now_ms() + 30_000
             }))
             .unwrap();
+        let (keys, coordinator, attestation) = if restart {
+            let assignment = coordinator.claim().unwrap().unwrap();
+            coordinator.start(&assignment, "fixture-provider", &sha256(b"fixture-response")).unwrap();
+            std::fs::remove_file(&state).unwrap();
+            let fresh = Coordinator::test_new(
+                ready["url"].as_str().unwrap(),
+                assignment.worker_id,
+                assignment.miner_id,
+                next.clone(),
+            ).unwrap();
+            let challenge = fresh.challenge(&control).unwrap();
+            let data = attestation_report_data_v2(
+                &challenge, &control.public(), &next.public(), &next.encryption_public(),
+            ).unwrap();
+            let (new_attestation, session, grant) = fresh
+                .attest_with_provision(&control, &challenge, &data, &quote)
+                .unwrap();
+            assert!(grant.is_none());
+            DurableState { session_id: Some(session.clone()), ..Default::default() }.save(&state).unwrap();
+            (next, fresh.with_session(session), new_attestation)
+        } else {
+            (keys, coordinator, attestation)
+        };
         struct Media(Vec<u8>);
         impl Provider for Media {
             fn submit(&self, _: &Assignment) -> Result<ProviderSubmission> {
+                assert_ne!(std::env::var("ATTELIER_TEST_APP_RESTART").as_deref(), Ok("1"));
                 Ok(ProviderSubmission {
                     reference: "fixture-provider".into(),
                     response: b"fixture-response".to_vec(),
@@ -1310,6 +1338,10 @@ mod tests {
             state_path: state,
             provider: Media(media),
         };
+        if restart {
+            worker.recover_app_runtime(&coordinator).unwrap();
+            assert_eq!(DurableState::load(&worker.state_path).unwrap().accepted.len(), 1);
+        }
         assert!(worker.run_once(&coordinator).unwrap());
         let line = lines.next().unwrap().unwrap();
         assert_eq!(

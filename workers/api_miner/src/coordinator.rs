@@ -185,6 +185,27 @@ impl Coordinator {
             serde_json::json!({"jobId":hint.job_id,"attemptId":hint.attempt_id,"grantNonce":hint.grant_nonce}),
         )
     }
+    pub(crate) fn pending_attempts(&self) -> Result<Vec<Value>> {
+        let session = self.current_session()?;
+        let reply = self.post(
+            "v1/api-miners/recover",
+            "recover",
+            serde_json::json!({"pending":true}),
+        )?;
+        let envelope: EncryptedAssignment = serde_json::from_value(reply["encryptedPending"].clone())?;
+        let index = self.keys.decrypt_assignment(
+            &envelope,
+            &format!("attelier/pending/v1:{session}"),
+        )?;
+        let hints = index["hints"]
+            .as_array()
+            .filter(|items| items.len() <= 32)
+            .ok_or(Error::Protocol("invalid_recovery_index"))?;
+        Ok(hints.clone())
+    }
+    pub(crate) fn recover_hint(&self, hint: &Value) -> Result<Value> {
+        self.post("v1/api-miners/recover", "recover", hint.clone())
+    }
     pub(crate) fn decrypt_recovered_assignment(&self, value: &Value) -> Result<Assignment> {
         let session_id = self
             .session_id

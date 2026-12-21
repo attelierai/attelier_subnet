@@ -12,6 +12,20 @@ use std::{
     sync::Mutex,
 };
 
+// App Engine injects owner secrets as files. Do not copy them into the
+// process environment or fall back to a credential inherited from the image.
+fn provider_setting(name: &str) -> Result<String> {
+    if std::env::var("ATTELIER_TEE_PROVIDER").as_deref() == Ok("hippius-app") {
+        if name.is_empty() || !name.bytes().all(|c| c.is_ascii_uppercase() || c == b'_') {
+            return Err(Error::Protocol("invalid_secret_name"));
+        }
+        let value = std::fs::read_to_string(std::path::Path::new("/run/secrets").join(name))
+            .map_err(|_| Error::Protocol("provider_secret_unavailable"))?;
+        return Ok(value.trim_end_matches(['\r', '\n']).to_owned());
+    }
+    std::env::var(name).map_err(|_| Error::Protocol("provider_setting_unavailable"))
+}
+
 pub struct ProviderSubmission {
     pub reference: String,
     pub response: Vec<u8>,
@@ -146,6 +160,9 @@ impl DirectProvider {
             _ => false,
         }
     }
+    pub fn setting_available(name: &str) -> bool {
+        provider_setting(name).is_ok_and(|value| !value.trim().is_empty())
+    }
     fn key_env_var(provider: &str) -> Option<&'static str> {
         match provider {
             "byteplus" => Some("BYTEPLUS_API_KEY"),
@@ -200,25 +217,25 @@ impl DirectProvider {
         let mut detected = Vec::new();
         for &provider in SUPPORTED_PROVIDERS {
             let available = if provider == "kling" {
-                std::env::var("KLING_ACCESS_KEY")
+                provider_setting("KLING_ACCESS_KEY")
                     .map(|v| !v.trim().is_empty())
                     .unwrap_or(false)
-                    && std::env::var("KLING_SECRET_KEY")
+                    && provider_setting("KLING_SECRET_KEY")
                         .map(|v| !v.trim().is_empty())
                         .unwrap_or(false)
             } else if let Some(var) = Self::key_env_var(provider) {
-                let has_key = std::env::var(var)
+                let has_key = provider_setting(var)
                     .map(|v| !v.trim().is_empty())
                     .unwrap_or(false);
                 if provider == "google-cloud" {
                     has_key
-                        && std::env::var("GOOGLE_CLOUD_PROJECT")
+                        && provider_setting("GOOGLE_CLOUD_PROJECT")
                             .map(|v| !v.trim().is_empty())
                             .unwrap_or(false)
-                        && std::env::var("GOOGLE_CLOUD_LOCATION")
+                        && provider_setting("GOOGLE_CLOUD_LOCATION")
                             .map(|v| !v.trim().is_empty())
                             .unwrap_or(false)
-                        && std::env::var("GOOGLE_CLOUD_OUTPUT_BUCKET")
+                        && provider_setting("GOOGLE_CLOUD_OUTPUT_BUCKET")
                             .map(|v| !v.trim().is_empty())
                             .unwrap_or(false)
                 } else {
@@ -276,9 +293,9 @@ impl DirectProvider {
                 continue;
             }
             if provider == "kling" {
-                let access = std::env::var("KLING_ACCESS_KEY")
+                let access = provider_setting("KLING_ACCESS_KEY")
                     .map_err(|_| Error::Protocol("kling_access_key_unavailable"))?;
-                let secret = std::env::var("KLING_SECRET_KEY")
+                let secret = provider_setting("KLING_SECRET_KEY")
                     .map_err(|_| Error::Protocol("kling_secret_key_unavailable"))?;
                 if access.trim().is_empty() || secret.trim().is_empty() {
                     return Err(Error::Protocol("kling_credentials_unavailable"));
@@ -292,7 +309,7 @@ impl DirectProvider {
                 }
                 let variable = Self::key_env_var(provider)
                     .ok_or(Error::Protocol("unsupported_provider"))?;
-                let key = std::env::var(variable)
+                let key = provider_setting(variable)
                     .map_err(|_| Error::Protocol("provider_key_unavailable"))?;
                 if key.trim().is_empty() {
                     return Err(Error::Protocol("provider_key_unavailable"));
@@ -300,9 +317,9 @@ impl DirectProvider {
                 keys.insert(provider.to_owned(), zeroize::Zeroizing::new(key));
             }
             if provider == "google-cloud" {
-                let project = std::env::var("GOOGLE_CLOUD_PROJECT").ok();
-                let location = std::env::var("GOOGLE_CLOUD_LOCATION").ok();
-                let bucket = std::env::var("GOOGLE_CLOUD_OUTPUT_BUCKET").ok();
+                let project = provider_setting("GOOGLE_CLOUD_PROJECT").ok();
+                let location = provider_setting("GOOGLE_CLOUD_LOCATION").ok();
+                let bucket = provider_setting("GOOGLE_CLOUD_OUTPUT_BUCKET").ok();
                 if !project.as_deref().is_some_and(safe)
                     || !location.as_deref().is_some_and(safe)
                     || !bucket.as_deref().is_some_and(safe)

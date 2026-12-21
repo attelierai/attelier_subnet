@@ -60,6 +60,10 @@ pub struct ControlKey {
     signing: SigningKey,
 }
 impl ControlKey {
+    pub fn from_seed(seed: &[u8; 32]) -> Self {
+        Self { signing: SigningKey::from_bytes(seed) }
+    }
+
     pub fn load_or_create(path: &Path) -> Result<Self> {
         if let Ok(raw) = fs::read(path) {
             let array: [u8; 32] = raw
