@@ -262,7 +262,18 @@ def test_api_primary_dry_run_requires_no_wallet_or_signer(tmp_path, monkeypatch)
     import forge.inference.light as light
 
     monkeypatch.setattr(allocation.time, "time", lambda: (2 * HOUR_MS + 1) / 1000)
-    monkeypatch.setattr(light, "fetch_feed", lambda *_args, **_kwargs: raw)
+    import http.server
+    import threading
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            # A real seal can arrive later than the normal HTTP timeout.
+            threading.Event().wait(16)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     monkeypatch.setattr(light, "verify_finalized_registry", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         sys,
@@ -278,12 +289,20 @@ def test_api_primary_dry_run_requires_no_wallet_or_signer(tmp_path, monkeypatch)
             "--state-dir",
             str(tmp_path / "state"),
             "--final-allocation-url",
-            "http://127.0.0.1:1/fixture/latest",
+            f"http://127.0.0.1:{server.server_port}/fixture/latest",
+            "--allow-http-fixture",
             "--final-allocation-public-key-file",
             str(key_file),
         ],
     )
-    light.main()
+    with server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            light.main()
+        finally:
+            server.shutdown()
+            thread.join()
     output = json.loads((tmp_path / "state" / "live-dry-run.json").read_text())
     assert output["allocationShares"] == [[row["uid"], row["weight"]] for row in body["weights"]]
 

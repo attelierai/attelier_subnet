@@ -659,6 +659,9 @@ def main() -> None:
             if args.final_allocation_url:
                 raw = fetch_feed(
                     args.final_allocation_url,
+                    # At rollover the gateway waits up to 45s for finality.
+                    # Keep the shorter timeout for all other requests.
+                    timeout_seconds=55,
                     allow_http_fixture=args.allow_http_fixture,
                     production_path="/v1/subnet/126/final-allocation/latest",
                 )
